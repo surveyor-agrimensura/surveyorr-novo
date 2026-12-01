@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
-import { ChevronDown, ChevronUp, Cookie, Crown, Database, Folder, GraduationCap, Grid2X2, Headphones, LogOut, Map, Search, ShieldCheck, UserRound, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Crown, Database, Folder, GraduationCap, Grid2X2, Headphones, Map, Search, ShieldCheck, X } from 'lucide-react';
 import { RoundLogo } from '../Brand';
 import { EnvironmentNotice, ENVIRONMENT_NOTICE_VISIBLE } from './EnvironmentNotice';
 import { useAuth } from '../../features/auth/AuthContext';
 import { InstallPwaButton } from '../../features/pwa/InstallPwaButton';
 import { filterToolGroups, toolGroups, type ToolItem } from '../../data/navigation';
 import {NotificationCenter} from './NotificationCenter';
-import { openCookiePreferences } from '../CookiePreferences';
+import { GenerationStudioFrame, hasGenerationStudioRail } from './GenerationStudioFrame';
 import { dispatchRouteTransitionRequest, requestRouteTransition, resolveRouteTransitionRequest } from '../../lib/routeTransitions';
 import { readWorkspaceProjectContext, projectIdFromSearch, withProjectSearch } from '../../lib/workspaceProjectContext';
 
@@ -32,13 +32,16 @@ const menus = [
   { key: 'courses', title: 'Cursos', icon: GraduationCap, href: '/cursos/' },
   { key: 'support', title: 'Suporte', icon: Headphones, href: '/suporte/' }
 ];
+const generationStudioRoutes = new Set([
+  '/memorial/', '/mapas/', '/pranchas/', '/confrontacao/', '/ods/', '/consulta-car/',
+  '/ambiental/', '/planialtimetria/', '/perimetro-azimute/', '/loteamento-reurb/', '/central-lotes/'
+]);
+const normalizeRoutePath = (path: string) => path.replace(/\/+$/, '') || '/';
 export function WorkspaceLayout({ children, home = false }: { children: ReactNode; home?: boolean }) {
-  const { session, signOut } = useAuth();
+  const { session } = useAuth();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [toolSearch, setToolSearch] = useState('');
-  const [profileOpen, setProfileOpen] = useState(false);
-  const [expandedShortcut, setExpandedShortcut] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+    const [expandedShortcut, setExpandedShortcut] = useState<string | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
   const isTerritorialMap = location.pathname === '/mapa/' || location.pathname === '/mapa';
@@ -52,14 +55,19 @@ export function WorkspaceLayout({ children, home = false }: { children: ReactNod
   // O painel administrativo deve ser apresentado somente a contas com papel admin,
   // conforme o perfil retornado pela API autenticada. A API protege os dados/ações.
   const isAdministrator = String(user?.role || '').trim().toLowerCase() === 'admin';
-  const activeTool = toolGroups.flatMap(group => group.tools).find(tool => location.pathname.startsWith(tool.href));
+  const allTools = toolGroups.flatMap(group => group.tools);
+  const activeTool = allTools.find(tool => location.pathname.startsWith(tool.href));
+
+  const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
+  const activeGenerationTool = allTools.find(tool => generationStudioRoutes.has(tool.href) && normalizeRoutePath(tool.href) === normalizedPath);
+  const isGenerationStudio = Boolean(activeGenerationTool);
+  const hasStudioRail = isGenerationStudio && hasGenerationStudioRail(normalizedPath);
   const activeGenerator = ['/memorial/', '/mapas/', '/pranchas/', '/confrontacao/', '/ods/', '/consulta-car/', '/ambiental/', '/planialtimetria/', '/perimetro-azimute/', '/loteamento-reurb/', '/central-lotes/', '/customizacao/', '/admin/'].some(path => location.pathname.startsWith(path));
   const catalogGroups = isAdministrator ? [...toolGroups, adminToolGroup] : toolGroups;
   const visibleToolGroups = filterToolGroups(catalogGroups, toolSearch);
   const visibleToolCount = visibleToolGroups.reduce((count, group) => count + group.tools.length, 0);
 
   // Apenas um atalho ocupa a largura expandida. Os demais se deslocam naturalmente.
-  const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
   const activeRouteShortcut = menus.find(menu => menu.href?.replace(/\/+$/, '') === normalizedPath)?.key ?? null;
   const activeShortcut = expandedShortcut ?? (toolsOpen ? 'tools' : activeRouteShortcut);
 
@@ -83,23 +91,20 @@ export function WorkspaceLayout({ children, home = false }: { children: ReactNod
 
   useEffect(() => {
     setToolsOpen(false);
-    setProfileOpen(false);
     setExpandedShortcut(null);
   }, [location.pathname]);
 
   useEffect(() => {
-    if (!toolsOpen && !profileOpen) return;
+    if (!toolsOpen) return;
     function onEscape(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         setToolsOpen(false);
-        setProfileOpen(false);
         setExpandedShortcut(null);
       }
     }
     function onOutside(event: PointerEvent) {
       if (headerRef.current && !headerRef.current.contains(event.target as Node)) {
         setToolsOpen(false);
-        setProfileOpen(false);
         setExpandedShortcut(null);
       }
     }
@@ -109,19 +114,9 @@ export function WorkspaceLayout({ children, home = false }: { children: ReactNod
       document.removeEventListener('keydown', onEscape);
       document.removeEventListener('pointerdown', onOutside);
     };
-  }, [toolsOpen, profileOpen]);
+  }, [toolsOpen]);
 
-  async function logout() {
-    if (!await requestRouteTransition()) return;
-    setBusy(true);
-    try {
-      await signOut();
-      navigate('/login/', { replace: true });
-    } finally {
-      setBusy(false);
-    }
-  }
-  function activate(tool: ToolItem) {
+    function activate(tool: ToolItem) {
     void requestRouteTransition().then(allowed=>{
       if(!allowed)return;
       setToolsOpen(false);
@@ -133,10 +128,24 @@ export function WorkspaceLayout({ children, home = false }: { children: ReactNod
   function toggleTools() {
     setToolSearch('');
     setToolsOpen(current => !current);
-    setProfileOpen(false);
   }
 
-  return <div className={`app-shell workspace-shell ${home ? 'home-shell' : ''} ${isTerritorialMap ? 'map-entry-workspace' : ''} ${isMemorialWorkspace ? 'memorial-workspace' : ''} ${isCroquiWorkspace ? 'croqui-workspace' : ''} ${isDocumentWorkflow ? 'document-workflow' : ''} ${isAdminWorkspace ? 'admin-workspace' : ''} ${ENVIRONMENT_NOTICE_VISIBLE ? 'has-environment-notice' : ''}`} onClickCapture={guardWorkspaceLink}>
+  const studioHeaderActions = <div className="header-actions">
+    <InstallPwaButton iconOnly />
+    <NotificationCenter session={session} />
+    {!home && <div className="plan-pill"><Crown size={16} fill="#ffd36d" color="#ffd36d" /><span><b>{planTitle(user?.planName || user?.planSlug || user?.plan || '')}</b><small>{planDate(user?.expiresAt)}</small></span></div>}
+    <div className="account">
+      <Link className="account-trigger" to="/customizacao/?module=perfil" onClick={() => { setToolsOpen(false); }} aria-label="Meu Perfil e Dashboard"><span className="avatar">{initials(name)}</span><span className="account-name">Olá, {firstName(name)}</span></Link>
+    </div>
+  </div>;
+
+  return <div className={`app-shell workspace-shell ${home ? 'home-shell' : ''} ${isTerritorialMap ? 'map-entry-workspace' : ''} ${isMemorialWorkspace ? 'memorial-workspace' : ''} ${isCroquiWorkspace ? 'croqui-workspace' : ''} ${isDocumentWorkflow ? 'document-workflow' : ''} ${isAdminWorkspace ? 'admin-workspace' : ''} ${isGenerationStudio ? 'generation-studio-host' : ''} ${hasStudioRail ? 'generation-studio-with-rail' : ''} ${ENVIRONMENT_NOTICE_VISIBLE ? 'has-environment-notice' : ''}`} onClickCapture={guardWorkspaceLink}>
+    {isGenerationStudio && activeGenerationTool ? <GenerationStudioFrame
+      title={activeGenerationTool.label}
+      pathname={location.pathname}
+
+      headerActions={studioHeaderActions}
+    >{children}</GenerationStudioFrame> : <>
     {!isTerritorialMap && <>
     <header className="home-header workspace-header" ref={headerRef}>
       <Link className="home-header-brand workspace-header-brand home-brand" to="/" aria-label="Surveyor — Georreferenciamento e Agrimensura">
@@ -168,8 +177,7 @@ export function WorkspaceLayout({ children, home = false }: { children: ReactNod
         <NotificationCenter session={session}/>
         {!home && <div className="plan-pill"><Crown size={16} fill="#ffd36d" color="#ffd36d" /><span><b>{planTitle(user?.planName || user?.planSlug || user?.plan || '')}</b><small>{planDate(user?.expiresAt)}</small></span></div>}
         <div className="account">
-          <button className="account-trigger" type="button" onClick={() => { setProfileOpen(value => !value); setToolsOpen(false); }} aria-expanded={profileOpen} aria-haspopup="menu"><span className="avatar">{initials(name)}</span><span className="account-name">Olá, {firstName(name)}</span><ChevronDown size={14} className={profileOpen ? 'up' : ''} /></button>
-          {profileOpen && <div className="account-popover" role="menu"><div className="account-profile"><span className="account-profile-avatar"><UserRound size={22} /></span><div><strong>{name}</strong><small>{user?.email || ''}</small></div></div><button role="menuitem" type="button" className="privacy-menu-action" onClick={openCookiePreferences}><Cookie size={16}/> Privacidade e cookies</button><button role="menuitem" type="button" className="logout-action" disabled={busy} onClick={() => void logout()}><LogOut size={17} />{busy ? 'Saindo...' : 'Sair da conta'}</button></div>}
+          <Link className="account-trigger" to="/customizacao/?module=perfil" onClick={() => { setToolsOpen(false); }} aria-label="Meu Perfil e Dashboard"><span className="avatar">{initials(name)}</span><span className="account-name">Olá, {firstName(name)}</span></Link>
         </div>
       </div>
       {toolsOpen && <div className="tools-panel" id="surveyor-tools-panel" aria-label="Ferramentas do Surveyor">
@@ -198,5 +206,6 @@ export function WorkspaceLayout({ children, home = false }: { children: ReactNod
     </>}
     <EnvironmentNotice />
     {children}
+    </>}
   </div>;
 }

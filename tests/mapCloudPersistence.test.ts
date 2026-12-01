@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Feature, Geometry, GeoJsonProperties } from 'geojson';
-import { restoreMapFeatures, serializeMapFeature, hasVerifiedFeatureIds, mapFingerprint } from '../src/features/map/mapCloudPersistence';
+import { restoreMapFeatures, serializeMapFeature, hasVerifiedFeatureIds, mapFingerprint, resolveProjectMapLoad } from '../src/features/map/mapCloudPersistence';
 import { visibleOnMap, importedPointBatches } from '../src/features/map/importedPointPolygon';
 
 const mk = (id: string, type: 'Point'|'Polygon', props: Record<string,unknown> = {}): Feature<Geometry,GeoJsonProperties> => ({
@@ -36,4 +36,11 @@ describe('Mapas: sincronização segura de IDs e vínculos', () => {
     const p=mk('p1','Point',{name:'Teste'}), old=mapFingerprint([p]);
     expect(mapFingerprint([{...p,properties:serializeMapFeature(p)}])).toBe(old);
   });
-});
+  it('reopens the cloud version when an old local draft exists',()=>{
+    const cloud=mk('cloud','Polygon',{name:'Saved'});
+    const stale=mk('local','Polygon',{name:'Old draft'});
+    const loaded=resolveProjectMapLoad([cloud],[stale]);
+    expect(loaded.features).toEqual([cloud]);
+    expect(loaded.discardedLocalDraft).toBe(true);
+    expect(resolveProjectMapLoad([cloud]).features).toEqual([cloud]);
+  });});

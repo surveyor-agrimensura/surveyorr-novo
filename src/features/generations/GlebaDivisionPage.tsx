@@ -12,6 +12,7 @@ import { polygonMeasures } from '../map/geoServices';
 import { downloadText, kmlFeatures, toCsv, toKml } from '../map/mapFormats';
 import { toShapefileZip, downloadBytes as downloadShpBytes } from '../map/shapefileExport';
 import { makeZip, downloadBytes } from './exportOffice';
+import {safeJsonParse, sanitizeHtml} from '../../lib/safeUtils';
 import '../documents/documents.css';
 import '../../styles/generation-workspace.css';
 
@@ -138,9 +139,10 @@ export function GlebaDivisionPage() {
 
   const parseSourceFeature = (): Feature<Geometry, GeoJsonProperties> => {
     if (!geojsonText.trim()) throw new Error('Selecione um projeto salvo ou informe um polígono em GeoJSON/KML.');
-    const parsed = JSON.parse(geojsonText);
+    const parsed = safeJsonParse<any>('gleba-geojson-input', null);
+    if (!parsed) throw new Error('GeoJSON inválido.');
     if (parsed.type === 'FeatureCollection' && Array.isArray(parsed.features)) {
-      const found = parsed.features.find((f: Feature) => f?.geometry?.type === 'Polygon');
+      const found = parsed.features.find((f: any) => f?.geometry?.type === 'Polygon');
       if (!found) throw new Error('A coleção não possui um Polygon simples.');
       return found;
     }
@@ -495,7 +497,7 @@ export function GlebaDivisionPage() {
 
               <div style={{ height: 380, background: '#f8fafc', borderRadius: 10, border: '1px solid #e2e8f0', display: 'grid', placeItems: 'center', overflow: 'hidden' }}>
                 {previewSvg ? (
-                  <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: previewSvg }} />
+                  <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(previewSvg) }} />
                 ) : (
                   <p style={{ color: '#64748b', fontSize: 13 }}>Selecione um projeto ou polígono à esquerda e clique em "Gerar Glebas" para visualizar a planta de partilha.</p>
                 )}

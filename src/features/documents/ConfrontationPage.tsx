@@ -2,8 +2,11 @@ import { GlobalLoading } from '../../components/GlobalLoading';
 import { ProjectSourcePicker } from '../../components/ProjectSourcePicker';
 import {requestConfirmation} from '../../components/ConfirmDialogHost';
 import { DocumentWorkflowBar } from '../../components/layout/DocumentWorkflowBar';
+import { GENERATION_STUDIO_TOOL_EVENT, setGenerationStudioProjectSelection, setGenerationStudioSection, type GenerationStudioToolEventDetail } from '../../components/layout/generationStudioTools';
 import { GenerationPreviewEmptyState } from '../../components/layout/GenerationPreviewEmptyState';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
+import { useLocation } from 'react-router-dom';
+import { projectIdFromSearch } from '../../lib/workspaceProjectContext';
 import { ChevronDown, Download, Printer, RotateCcw, Save } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { getDocumentCustomization } from '../customization/customizationApi';
@@ -85,6 +88,9 @@ const formatDate = (raw: string) => {
 const docCss = `@page{size:A4 portrait;margin:0}html,body{margin:0;background:#fff;font-family:Arial,sans-serif;color:#182332} .letter-page{box-sizing:border-box;width:210mm;min-height:297mm;padding:12mm 12mm 16mm;background:white;margin:auto;page-break-after:always;} .letter-page:last-child{page-break-after:auto;} .letter-header{display:flex;align-items:flex-start;justify-content:space-between;min-height:25mm;border-bottom:1px solid #3c5565;gap:24px;} .letter-header img{width:44mm;max-height:22mm;object-fit:contain;object-position:left top} .letter-header .letter-company{text-align:right;font-size:11pt;font-weight:bold}.letter-header .letter-address{font-size:8pt;font-weight:normal;color:#5b6b7c;margin-top:4px}.letter-title{text-align:center;font-weight:600;font-size:11pt;margin:7mm 0 2mm}.letter-text{font-size:10.3pt;line-height:1.38;text-align:justify}.letter-text p{margin:0 0 2mm}.letter-date{margin-top:9mm;font-size:10.2pt}.letter-sign{margin:16mm auto 8mm;width:88mm;text-align:center;font-size:10pt}.letter-sign .line{border-bottom:1px solid #354858;margin-bottom:2mm}.letter-footer{border-top:1px solid #abb6bf;padding-top:3mm;margin-top:10mm;font-size:8pt;color:#506275} .letter-notes{margin-top:4mm;white-space:pre-wrap}.letter-empty{color:#8993a1;font-style:italic}@media print{body{margin:0}.letter-page{box-shadow:none}}`;
 
 export function ConfrontationPage() {
+  const location = useLocation();
+  const routeProjectId = projectIdFromSearch(location.search);
+  const requestedStudioTool = new URLSearchParams(location.search).get('studioTool');
   const [loadingProjects, setLoadingProjects] = useState(true);
   const { session } = useAuth();
   const [projects, setProjects] = useState<Project[]>([]);
@@ -98,6 +104,7 @@ export function ConfrontationPage() {
   const [message, setMessage] = useState('');
   const [downloadOpen, setDownloadOpen] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
+  const routeProjectAttempt = useRef('');
   const original = useRef<Fields>(empty());
   const projectLoads = useRef(new LatestRequestSequence());
   const sidebarRef = useRef<HTMLElement>(null);
@@ -131,7 +138,6 @@ export function ConfrontationPage() {
       valid = false;
     };
   }, [session]);
-
   const polygons = useMemo(() => (full ? getPolygons(full.features) : []), [full]);
 
   const choices = useMemo(() => {
@@ -233,6 +239,12 @@ export function ConfrontationPage() {
     [session, prefs, dirty, saving]
   );
 
+  useEffect(() => {
+    if (!routeProjectId || routeProjectId === routeProjectAttempt.current) return;
+    routeProjectAttempt.current = routeProjectId;
+    void open(routeProjectId);
+  }, [routeProjectId, open]);
+
   const save = async () => {
     if (!session || !projectId || !dirty) return;
     if (projectId.startsWith('local-upload:')) {
@@ -265,11 +277,12 @@ export function ConfrontationPage() {
     setMessage('Edições não salvas descartadas.');
   };
 
-  const goToStep = (step: number) => {
-    const next = Math.max(0, Math.min(3, currentStep + 1, step));
+  const goToStep = (step: number, direct = false) => {
+    const next = Math.max(0, Math.min(3, direct ? step : currentStep + 1, step));
     if (next > 0 && (!projectId || !full || loading)) {
       setMessage('Selecione ou aguarde o carregamento do projeto antes de continuar.');
       setCurrentStep(0);
+      setGenerationStudioSection('/confrontacao/', 'project');
       return;
     }
     setCurrentStep(next);
@@ -289,6 +302,25 @@ export function ConfrontationPage() {
     previewRef.current?.focus({ preventScroll: true });
   };
 
+  useEffect(() => {
+    const onStudioTool = (event: Event) => {
+      const detail = (event as CustomEvent<GenerationStudioToolEventDetail>).detail;
+      if (detail.pathname !== '/confrontacao') return;
+      const nextStep = ({ project: 0, confrontant: 1, boundary: 2, letter: 3 } as Record<string, number>)[detail.toolId];
+      if (nextStep !== undefined) goToStep(nextStep, true);
+    };
+    window.addEventListener(GENERATION_STUDIO_TOOL_EVENT, onStudioTool);
+    return () => window.removeEventListener(GENERATION_STUDIO_TOOL_EVENT, onStudioTool);
+  }, [goToStep]);
+
+  const activeStudioTool = (['project', 'confrontant', 'boundary', 'letter'] as const)[currentStep];
+  useEffect(() => setGenerationStudioSection('/confrontacao/', activeStudioTool), [activeStudioTool]);
+  useEffect(() => {
+    setGenerationStudioProjectSelection('/confrontacao', Boolean(projectId && full && !loading));
+  }, [projectId, full, loading]);
+  useEffect(() => {
+    if (requestedStudioTool === 'confrontant' && full && !loading && currentStep === 0) goToStep(1);
+  }, [requestedStudioTool, full, loading, currentStep, goToStep]);
   const isFilled = (value: string) => value.trim() || '________________________________';
 
   const exportHtml = () => {

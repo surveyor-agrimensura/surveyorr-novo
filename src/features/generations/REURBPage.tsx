@@ -271,9 +271,14 @@ export function REURBPage(){
   changeStep(currentStep+1);
  };
  const previousStep=()=>{setCurrentStep(step=>Math.max(0,step-1));setCompleted(false);};
+ const selectToolStep=(requested:number)=>{
+  const next=Math.max(0,Math.min(wizardSteps.length-1,requested));
+  if(next>0&&(!data.project||data.busy)){setError('Selecione e aguarde o carregamento do projeto antes de continuar.');setCurrentStep(0);return;}
+  setCurrentStep(next);setCompleted(false);
+ };
 
  return <GenerationWorkspace kind="reurb" heading="Loteamento / REURB" data={data} modelAsset={{url:'/models/planta-loteamento-reurb.svg',fileName:'PLANTA_LOTEAMENTO_REURB_SURVEYOR.svg',createSvg:options=>reurbModelSvg(allGeom,lots,nui,mode,town,origin,total,byCategory,String(data.project?.project?.propertyName||data.project?.project?.name||data.projectId||'Projeto REURB'),ownerNames,options)}} points={points} draw={draw} stats={statistics}
-  wizard={{steps:wizardSteps,currentStep,canContinue:Boolean(data.project&&!data.busy),completed,onStepChange:changeStep,onNext:nextStep,onPrevious:previousStep}}
+  wizard={{steps:wizardSteps,toolIds:['project','identification','layers','lots','review'],currentStep,canContinue:Boolean(data.project&&!data.busy),completed,onStepChange:changeStep,onToolChange:selectToolStep,onNext:nextStep,onPrevious:previousStep}}
   exportActions={currentStep===wizardSteps.length-1?<><button onClick={exportMass}>ZIP de croquis + memoriais DOCX</button><button onClick={printLots}>PDF dos croquis</button><button onClick={exportDxf}>DXF local</button></>:null}>
   {currentStep===1&&<>
    <h3>Identificação do núcleo urbano</h3>

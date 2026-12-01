@@ -1,7 +1,8 @@
 import { GlobalLoading } from '../../components/GlobalLoading';
 import { DocumentWorkflowBar } from '../../components/layout/DocumentWorkflowBar';
 import { GenerationPreviewEmptyState } from '../../components/layout/GenerationPreviewEmptyState';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { GENERATION_STUDIO_TOOL_EVENT, setGenerationStudioProjectSelection, setGenerationStudioSection, type GenerationStudioToolEventDetail } from '../../components/layout/generationStudioTools';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Download, Printer } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { listProjects, getProject, projectTitle, type Project, type ProjectFull } from '../projects/projectsApi';
@@ -13,6 +14,8 @@ import { FileUploadField, type UploadProgressReporter } from '../../components/F
 import { ProjectSourcePicker } from '../../components/ProjectSourcePicker';
 import { LatestRequestSequence } from '../../lib/latestRequestSequence';
 import './documents.css';
+
+const workflowToolIds = ['project', 'analysis', 'report', 'signature'] as const;
 
 function readUploadDataUrl(file: File, reportProgress: UploadProgressReporter): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -192,8 +195,8 @@ export function EnvironmentalReportPage() {
     }
   };
 
-  const goToStep = (step: number) => {
-    const next = Math.max(0, Math.min(3, currentStep + 1, step));
+  const goToStep = useCallback((step: number) => {
+    const next = Math.max(0, Math.min(3, step));
     if (next > 0 && (!id || !full)) {
       setCurrentStep(0);
       sidebarRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -215,7 +218,27 @@ export function EnvironmentalReportPage() {
       previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       previewRef.current?.focus({ preventScroll: true });
     }
-  };
+  }, [id, full]);
+
+  useEffect(() => {
+    const onTool = (event: Event) => {
+      const detail = (event as CustomEvent<GenerationStudioToolEventDetail>).detail;
+      if (detail.pathname !== '/ambiental') return;
+      const step = workflowToolIds.indexOf(detail.toolId as typeof workflowToolIds[number]);
+      if (step < 0) return;
+      goToStep(step);
+      if (step > 0 && (!id || !full)) setGenerationStudioSection('/ambiental', 'project');
+    };
+    window.addEventListener(GENERATION_STUDIO_TOOL_EVENT, onTool);
+    return () => window.removeEventListener(GENERATION_STUDIO_TOOL_EVENT, onTool);
+  }, [goToStep, id, full]);
+
+  useEffect(() => {
+    setGenerationStudioSection('/ambiental', workflowToolIds[currentStep]);
+  }, [currentStep]);
+  useEffect(() => {
+    setGenerationStudioProjectSelection('/ambiental', Boolean(id && full && !loading));
+  }, [id, full, loading]);
 
   return (
     <main className="workspace-main doc-root environmental-report-page">

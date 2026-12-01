@@ -224,10 +224,12 @@ body .public-map{border-radius:var(--gov-radius-panel);border-color:var(--gov-bo
  .workspace-shell.home-shell .workspace-header{min-height:94px}
  .workspace-header .global-shortcuts{order:3;grid-column:1/-1;width:100%;justify-content:flex-start;margin:0;overflow-x:auto;padding-bottom:4px}
  .workspace-header .expandable-shortcut{flex:0 0 auto}
- .workspace-shell:not(.home-shell){grid-template-rows:94px minmax(0,1fr)}
+ .workspace-shell:not(.home-shell):not(.generation-studio-host):not(.admin-workspace){grid-template-rows:94px minmax(0,1fr)}
  .workspace-shell.home-shell{grid-template-rows:94px minmax(0,1fr) 78px}
  .workspace-shell .workspace-main{padding:18px 14px 40px}
- .workspace-shell .workspace-main.doc-root,.workspace-shell .workspace-main.gen-root,.workspace-shell .workspace-main.memorial-main{height:calc(100dvh - 94px)}
+ .workspace-shell:not(.generation-studio-host) .workspace-main.doc-root,
+ .workspace-shell:not(.generation-studio-host) .workspace-main.gen-root,
+ .workspace-shell:not(.generation-studio-host) .workspace-main.memorial-main{height:calc(100dvh - 94px)}
 }
 @media(max-width:600px){
  .workspace-shell .workspace-header{padding:6px 10px;gap:6px}
@@ -840,8 +842,8 @@ body .public-map-page .public-head{border-top:0!important}
  }
  body .workspace-shell.home-shell{grid-template-rows:62px minmax(0,1fr) 80px}
  body .workspace-shell.document-workflow{grid-template-rows:62px minmax(0,1fr)}
- body .workspace-shell.memorial-workspace,
- body .workspace-shell.croqui-workspace{grid-template-rows:minmax(0,1fr)}
+ body .workspace-shell.memorial-workspace:not(.generation-studio-host),
+ body .workspace-shell.croqui-workspace:not(.generation-studio-host){grid-template-rows:minmax(0,1fr)}
  body .workspace-shell:not(.document-workflow):not(.memorial-workspace):not(.croqui-workspace):not(.home-shell)>.workspace-main{
   height:auto!important;min-height:0!important;max-height:none!important;
   overflow-x:hidden!important;overflow-y:auto!important;padding-bottom:0!important
@@ -946,7 +948,7 @@ body .workspace-shell.document-workflow .doc-workflow-bar .doc-workflow-title{fl
 .workspace-shell .projects-page .surveyor-pagination{position:sticky;bottom:0;z-index:5;flex:0 0 auto;margin:0;box-shadow:0 -4px 14px rgba(16,42,67,.08)}
 
 /* Preserve one compact environment-notice row in full-screen workspaces. */
-body .workspace-shell.has-environment-notice.memorial-workspace,
-body .workspace-shell.has-environment-notice.croqui-workspace,
-body .workspace-shell.has-environment-notice.document-workflow{grid-template-rows:22px minmax(0,1fr)!important}
+body .workspace-shell.has-environment-notice.memorial-workspace:not(.generation-studio-host),
+body .workspace-shell.has-environment-notice.croqui-workspace:not(.generation-studio-host),
+body .workspace-shell.has-environment-notice.document-workflow:not(.generation-studio-host){grid-template-rows:22px minmax(0,1fr)!important}
 .renewal-plan-list{display:grid;gap:8px;margin:12px 0;padding:0;list-style:none}.renewal-plan-list li{display:flex;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--gov-border,#cbd5e1);border-radius:7px;background:#f8fbff}.renewal-plan-list span{font-weight:700;white-space:nowrap}.renewal-qr-placeholder{margin:12px 0;padding:14px;border:1px dashed #8ea6bf;border-radius:7px;background:#f5f8fc;color:#455b72;text-align:center;font-weight:700}

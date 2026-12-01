@@ -8,6 +8,11 @@ export type CloudFeatureInput = { id?: string; name?: string; geometry?: CloudGe
 export const CLIENT_ID_PROPERTY = 'surveyorFeatureId';
 export const SYNC_PREFIX = 'surveyor-map-cloud-sync-v1:';
 
+/** A revisão confirmada na nuvem é a fonte de verdade ao abrir um projeto. */
+export function resolveProjectMapLoad(cloud: MapCloudFeature[], local: MapCloudFeature[] | null = null) {
+  return { features: cloud, discardedLocalDraft: !!local && mapFingerprint(local) !== mapFingerprint(cloud) };
+}
+
 export function serializeMapFeature(feature: MapCloudFeature) {
   const stableId = String(feature.id ?? '');
   if (!stableId) throw new Error('Uma feição do mapa está sem identificador e não pode ser salva com segurança.');

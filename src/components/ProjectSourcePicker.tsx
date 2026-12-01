@@ -14,9 +14,10 @@ type Props = {
   scope: string;
   projects: Project[];
   projectId: string;
-  onProjectChange: (id: string) => void;
+  onProjectChange: (id: string, source?: 'selection' | 'import') => void;
   onImport: (project: ProjectFull, fileName: string) => void;
   onClearImport: () => void;
+  onBeforeReplace?: () => boolean | Promise<boolean>;
   loading?: boolean;
 };
 
@@ -70,17 +71,21 @@ function normalizeProject(raw: unknown, fileName: string, scope: string): Projec
   return { project, features };
 }
 
-export function ProjectSourcePicker({ scope, projects, projectId, onProjectChange, onImport, onClearImport, loading = false }: Props) {
+export function ProjectSourcePicker({ scope, projects, projectId, onProjectChange, onImport, onClearImport, onBeforeReplace, loading = false }: Props) {
   const key = `surveyor-local-project-v1:${scope}`;
   const [localName, setLocalName] = useState('');
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
+  const beforeReplaceRef = useRef(onBeforeReplace);
+  beforeReplaceRef.current = onBeforeReplace;
 
   useEffect(() => {
     let active = true;
-    void readOfflineDraft<StoredProject>(key).then(saved => {
+    void readOfflineDraft<StoredProject>(key).then(async saved => {
       if (!active || !saved?.full?.project || !Array.isArray(saved.full.features)) return;
+      if (beforeReplaceRef.current && !await beforeReplaceRef.current()) return;
+      if (!active) return;
       setLocalName(saved.name);
       onImport(saved.full, saved.name);
     });
@@ -115,9 +120,10 @@ export function ProjectSourcePicker({ scope, projects, projectId, onProjectChang
     }
     const full = normalizeProject(raw, file.name, scope);
     const stored = { name: file.name, full };
+    if (onBeforeReplace && !await onBeforeReplace()) return;
     if (!await writeOfflineDraft(key, stored)) throw new Error('Não foi possível salvar o projeto neste navegador. Verifique o espaço disponível.');
     setLocalName(file.name);
-    onProjectChange('');
+    onProjectChange('', 'import');
     onImport(full, file.name);
   };
 
@@ -132,7 +138,8 @@ export function ProjectSourcePicker({ scope, projects, projectId, onProjectChang
     void handleFile(incoming[0]).catch(reason => setError(reason instanceof Error ? reason.message : 'Falha ao importar o projeto.'));
   };
 
-  const clearImport = () => {
+  const clearImport = async () => {
+    if (onBeforeReplace && !await onBeforeReplace()) return;
     setLocalName('');
     setError('');
     void removeOfflineDraft(key);

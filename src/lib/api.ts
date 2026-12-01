@@ -40,7 +40,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     const raw = await response.text();
     let body: Record<string, unknown> = {};
     if (raw) {
-      try { body = JSON.parse(raw) as Record<string, unknown>; }
+      try { body = JSON.parse(raw); }
       catch { throw new ApiError('A API retornou uma resposta inesperada.', response.status); }
     }
     if (!response.ok) {

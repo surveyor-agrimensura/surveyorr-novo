@@ -18,7 +18,7 @@ describe('isolamento de configurações dos geradores por projeto', () => {
   it('confirma antes de trocar de projeto com ajustes não salvos', () => {
     expect(chooseProject).toContain('if(draftDirty&&!await requestConfirmation(');
     expect(chooseProject.indexOf('requestConfirmation(')).toBeLessThan(chooseProject.indexOf('data.load(id)'));
-    expect(chooseProject).toContain('if(id===data.projectId)return');
+    expect(chooseProject).toContain('if(id===data.projectId){syncProjectRoute(id);return;}');
   });
 
   it('marca alterações de formulário e arraste como pendentes e limpa a marca ao salvar', () => {

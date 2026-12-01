@@ -1,5 +1,6 @@
 import {useEffect,useState,type PointerEvent as ReactPointerEvent} from 'react';
 import {embedSvgSatellite} from '../lib/satelliteSvg';
+import {sanitizeHtml} from '../lib/safeUtils';
 /** Uses the same generated croqui for the screen and printable Memorial page.
  * Background requests may fail offline. In that case remote URLs are retained,
  * rather than silently replacing the satellite with a blank map.
@@ -22,6 +23,6 @@ export function PortableCroquiSvg({svg,onPointerDown,onPointerMove,onPointerUp,o
  const resolved=portable?.source===svg?portable:null;
  return <div className="mem-official-svg">
   {resolved&&resolved.missing>0&&<small className="mem-satellite-warning" role="status">Satélite: {resolved.missing} imagem(ns) remota(s) não incorporadas. Confira a impressão.</small>}
-  <div onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} dangerouslySetInnerHTML={{__html:resolved?.body||svg}}/>
+  <div onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} dangerouslySetInnerHTML={{__html:sanitizeHtml(resolved?.body||svg)}}/>
  </div>;
 }

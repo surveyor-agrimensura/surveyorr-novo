@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { writeMapDraftSnapshot } from '../src/features/map/mapDraftStorage';
+import { clearMapDraftSnapshot, mapDraftKeys, writeMapDraftSnapshot } from '../src/features/map/mapDraftStorage';
 
 describe('writeMapDraftSnapshot', () => {
   it('persists geometry and project details together', async () => {
@@ -18,4 +18,10 @@ describe('writeMapDraftSnapshot', () => {
 
     expect(await writeMapDraftSnapshot(storage, 'draft', 'metadata', [], {})).toBe(false);
   });
-});
+  it('clears temporary drafts and sync state when the map closes', async () => {
+    const values = new Map<string, string>();
+    const keys=mapDraftKeys('user-1','workspace-1');
+    for(const key of [keys.draft,keys.metadata,keys.versions,keys.sync])values.set(key,'saved');
+    await clearMapDraftSnapshot({removeItem:(key:string)=>values.delete(key)},keys);
+    expect(values.size).toBe(0);
+  });});

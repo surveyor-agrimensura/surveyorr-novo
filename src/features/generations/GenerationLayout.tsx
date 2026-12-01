@@ -11,6 +11,9 @@ import {bounds,polygonArea,polygonPerimeter,saveText,xmlEscape,type XY} from './
 import {LatestRequestSequence} from '../../lib/latestRequestSequence';
 import {writeOfflineDraft} from '../../lib/offlineDraftStore';
 import {ProjectSourcePicker} from '../../components/ProjectSourcePicker';
+import {GENERATION_STUDIO_TOOL_EVENT,setGenerationStudioProjectSelection,setGenerationStudioSection,type GenerationStudioToolEventDetail} from '../../components/layout/generationStudioTools';
+import {useLocation,useNavigate} from 'react-router-dom';
+import {projectIdFromSearch,withProjectSearch,writeWorkspaceProjectContext} from '../../lib/workspaceProjectContext';
 import '../documents/documents.css';
 import './generations.css';
 import '../../styles/generation-workspace.css';
@@ -25,16 +28,22 @@ export function useGenerationData(){const {session}=useAuth(),[projects,setProje
  const loadLocal=useCallback((data:ProjectFull)=>{projectLoads.current.begin();setProject(data);setProjectId(data.project?.id||'');setError('');setBusy(false);},[]);
  return {projects,project,projectId,prefs,error,setError,busy,load,loadLocal};}
 export type DataContext=ReturnType<typeof useGenerationData>;
-export type GenerationWizard={steps:string[];currentStep:number;canContinue:boolean;completed:boolean;onStepChange:(index:number)=>void;onNext:()=>void;onPrevious:()=>void};
+export type GenerationWizard={steps:string[];toolIds:string[];currentStep:number;canContinue:boolean;completed:boolean;onStepChange:(index:number)=>void;onToolChange:(index:number)=>void;onNext:()=>void;onPrevious:()=>void};
 export type GenerationModel={url:string;fileName:string;createSvg?:(options:GenerativeOptions)=>string};
 export function GenerationWorkspace({kind,heading,data,children,interpolationContent,draw,points,stats,extra,exportActions,wizard,modelAsset}:{kind:'mdt'|'azimute'|'reurb';heading:string;data:DataContext;children:ReactNode;interpolationContent?:ReactNode;draw:ReactNode|((opts:GenerativeOptions)=>ReactNode);points:XY[];stats?:[string,string][];extra?:ReactNode;exportActions?:ReactNode;wizard?:GenerationWizard;modelAsset?:GenerationModel}){
+ const location=useLocation(),navigate=useNavigate(),{session}=useAuth();
+ const accountId=String(session?.user?.id||session?.user?.email||'');
  const [stage,setStage]=useState<'projeto'|'dados'|'interpolacao'|'prancha'>('projeto'),[generated,setGenerated]=useState(false),[subtab,setSubtab]=useState<'prancha'|'mapa'|'aparencia'|'assinatura'>('prancha');
  const [opts,setOpts]=useState<GenerativeOptions>(defaultOptions),[notice,setNotice]=useState(''),[draftDirty,setDraftDirty]=useState(false),[downloadOpen,setDownloadOpen]=useState(false);const svgRef=useRef<SVGSVGElement>(null);const activeDrag=useRef<{key:string;offsetX:number;offsetY:number}|null>(null);const printRef=useRef<HTMLDivElement>(null);
  const set=<K extends keyof GenerativeOptions>(name:K,value:GenerativeOptions[K])=>{setOpts(o=>({...o,[name]:value}));setDraftDirty(true);};
  useEffect(()=>{const p=data.prefs;setOpts(o=>({...o,company:text(p.companyName),technician:text(p.responsibleTechnician),techTitle:text(p.professionalTitle),techRegistry:text(p.professionalRegistry),logo:text(p.logoDataUrl),signature:text(p.planDocumentSignatureDataUrl)}));},[data.prefs]);
  useEffect(()=>{if(data.project?.project){const p=data.project.project;setOpts(o=>({...o,property:projectTitle(p),owner:text(p.ownerName||p.owner),city:[p.municipality||p.city,p.stateCode||p.uf].filter(Boolean).join('/')}))}},[data.project]);
  useEffect(()=>{let parsed:Partial<GenerativeOptions>|null=null;try{const stored=localStorage.getItem(`surveyor-geracao-v1-${kind}-${data.projectId||'avulso'}`);if(stored)parsed=JSON.parse(stored) as Partial<GenerativeOptions>;}catch{}setDraftDirty(false);setGenerated(false);if(!wizard)setStage('projeto');setOpts(current=>{const base={...defaultOptions,company:current.company,technician:current.technician,techTitle:current.techTitle,techCouncil:current.techCouncil,techRegistry:current.techRegistry,logo:current.logo,signature:current.signature};return parsed?{...base,...parsed,logo:current.logo,signature:current.signature,elements:parsed.elements||base.elements}:base;});},[kind,data.projectId]);
- const chooseProject=async(id:string)=>{if(id===data.projectId)return;if(draftDirty&&!await requestConfirmation({title:'Trocar de projeto?',message:'Existem ajustes da prancha ainda não salvos. Trocar de projeto e descartá-los?',confirmLabel:'Descartar e trocar',destructive:true}))return;setDraftDirty(false);void data.load(id);};
+ const syncProjectRoute=(id:string)=>{writeWorkspaceProjectContext(accountId,id);navigate(withProjectSearch(`${location.pathname}${location.search}`,id),{replace:true});};
+ const chooseProject=async(id:string)=>{if(id===data.projectId){syncProjectRoute(id);return;}if(draftDirty&&!await requestConfirmation({title:'Trocar de projeto?',message:'Existem ajustes da prancha ainda não salvos. Trocar de projeto e descartá-los?',confirmLabel:'Descartar e trocar',destructive:true}))return;setDraftDirty(false);syncProjectRoute(id);void data.load(id);};
+ const importProject=(full:ProjectFull)=>{syncProjectRoute(full.project?.id||'');data.loadLocal(full);};
+ const clearProject=()=>{syncProjectRoute('');void data.load('');};
+ useEffect(()=>{const requested=projectIdFromSearch(location.search);if(!requested||requested===data.projectId||requested.startsWith('local-upload:'))return;void data.load(requested);},[location.search,data.projectId,data.load]);
  const saveDraft=()=>{try{const {logo:_logo,signature:_signature,...publicOpts}=opts;void _logo;void _signature;const key=`surveyor-geracao-v1-${kind}-${data.projectId||'avulso'}`;localStorage.setItem(key,JSON.stringify(publicOpts));void writeOfflineDraft(key,publicOpts);setDraftDirty(false);setNotice('Configuração local salva neste dispositivo; os dados técnicos do mapa continuam na nuvem do projeto.');}catch{setNotice('Não foi possível gravar no armazenamento local.')}};
  const positions=opts.elements;const move=(key:string,e:ReactPointerEvent<SVGGElement>)=>{const svg=svgRef.current;if(!svg)return;const pt=svg.createSVGPoint();pt.x=e.clientX;pt.y=e.clientY;const m=svg.getScreenCTM()?.inverse();if(!m)return;const p=pt.matrixTransform(m),q=positions[key]||{x:0,y:0};activeDrag.current={key,offsetX:p.x-q.x,offsetY:p.y-q.y};e.currentTarget.setPointerCapture(e.pointerId)};
  const moveDrag=(e:ReactPointerEvent<SVGSVGElement>)=>{const drag=activeDrag.current;if(!drag||!svgRef.current)return;const pt=svgRef.current.createSVGPoint();pt.x=e.clientX;pt.y=e.clientY;const m=svgRef.current.getScreenCTM()?.inverse();if(!m)return;const p=pt.matrixTransform(m);setOpts(o=>({...o,elements:{...o.elements,[drag.key]:{x:Math.max(35,Math.min(990,p.x-drag.offsetX)),y:Math.max(30,Math.min(710,p.y-drag.offsetY))}}}));setDraftDirty(true);};
@@ -42,8 +51,27 @@ export function GenerationWorkspace({kind,heading,data,children,interpolationCon
  const saveSvg=()=>{const svg=modelAsset?.createSvg?modelAsset.createSvg(opts):nativeSvg();const id=(data.projectId||'avulso').replace(/[^\w-]/g,'_');if(svg)saveText(svg,`surveyor-${kind}-planta-${id}.svg`,'image/svg+xml;charset=utf-8');};
  const print=()=>{const svg=nativeSvg();if(!svg)return;const pair=sheets[opts.paper],w=opts.orientation==='paisagem'?Math.max(...pair):Math.min(...pair),h=opts.orientation==='paisagem'?Math.min(...pair):Math.max(...pair);const popup=window.open('','_blank');if(!popup){setNotice('Autorize pop-ups para abrir a impressão/PDF.');return;}popup.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${xmlEscape(heading)}</title><style>@page{size:${w}mm ${h}mm;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0}svg{width:${w}mm;height:${h}mm;display:block}@media screen{body{background:#ddd;display:grid;place-items:center;padding:20px}svg{background:#fff;box-shadow:0 4px 20px #3335}}</style></head><body>${svg}</body></html>`);popup.document.close();popup.focus();setTimeout(()=>popup.print(),450);};
  const stageOrder: Array<'projeto'|'dados'|'interpolacao'|'prancha'>=kind==='mdt'?['projeto','dados','interpolacao','prancha']:['projeto','dados','prancha'];
+ const studioPath=kind==='mdt'?'/planialtimetria':kind==='azimute'?'/perimetro-azimute':'/loteamento-reurb';
+ const stageToolIds=kind==='mdt'?['project','data','interpolation','sheet']:['project','data','sheet'];
+ const studioToolIds=wizard?.toolIds??stageToolIds;
  const stageLabels: Record<'projeto'|'dados'|'interpolacao'|'prancha',string>={projeto:'Projeto',dados:kind==='mdt'?'Dados altimétricos':'Dados',interpolacao:'Interpolação e curvas',prancha:'Prancha'};
  const stageIndex=stageOrder.indexOf(stage);
+ const activeStudioTool=wizard?studioToolIds[wizard.currentStep]||'project':stageToolIds[stageIndex]||'project';
+ useEffect(()=>setGenerationStudioSection(studioPath,activeStudioTool),[studioPath,activeStudioTool]);
+ useEffect(()=>setGenerationStudioProjectSelection(studioPath,Boolean(data.projectId&&data.project&&!data.busy)),[studioPath,data.projectId,data.project,data.busy]);
+ useEffect(()=>{
+  const onStudioTool=(event:Event)=>{
+   const detail=(event as CustomEvent<GenerationStudioToolEventDetail>).detail;
+   if(detail.pathname!==studioPath)return;
+   const index=studioToolIds.indexOf(detail.toolId);
+   if(index<0)return;
+   if(index>0&&(!data.project||data.busy))return;
+   if(wizard)wizard.onToolChange(index);
+   else setStage(stageOrder[index]||'projeto');
+  };
+  window.addEventListener(GENERATION_STUDIO_TOOL_EVENT,onStudioTool);
+  return()=>window.removeEventListener(GENERATION_STUDIO_TOOL_EVENT,onStudioTool);
+ },[studioPath,studioToolIds.join('|'),data.project,data.busy,wizard,stageOrder]);
  const stageNames=stageOrder.map(item=>stageLabels[item]);
  const previousStage=stageOrder[Math.max(0,stageIndex-1)]||'projeto';
  const nextStage=stageOrder[Math.min(stageOrder.length-1,stageIndex+1)]||'prancha';
@@ -74,7 +102,7 @@ export function GenerationWorkspace({kind,heading,data,children,interpolationCon
   <div className="gen-sidebar-title">{wizard.steps[wizard.currentStep]==='Projeto'?'Seleção do projeto':`${wizard.steps[wizard.currentStep]} • ${heading}`}</div>
   <div className="gen-controls">
    {wizard.currentStep === 0 ? <>
-    <ProjectSourcePicker scope={`generation-${kind}`} projects={data.projects} projectId={data.projectId} loading={data.busy} onProjectChange={id => void chooseProject(id)} onImport={full => data.loadLocal(full)} onClearImport={() => void data.load('')} />
+    <ProjectSourcePicker scope={`generation-${kind}`} projects={data.projects} projectId={data.projectId} loading={data.busy} onProjectChange={id => void chooseProject(id)} onImport={importProject} onClearImport={clearProject} />
     {data.busy && <p className="gen-note">Carregando o projeto...</p>}
     {data.project ? <div className="gen-wizard-project"><strong>Projeto selecionado</strong><span>{projectTitle(data.project.project || { id: data.projectId || 'Arquivo importado' })}</span></div> : !data.busy&&<div className="gen-project-empty">Selecione um projeto para carregar os dados do imóvel e as glebas.</div>}
     <nav className="gen-wizard-navigation" aria-label={`Etapas de ${heading}`}><button type="button" className="doc-workflow-action doc-outline" disabled={wizard.currentStep === 0} onClick={wizard.onPrevious}>Anterior</button><span>Etapa {wizard.currentStep + 1} de {wizard.steps.length}</span><button type="button" className="doc-workflow-action doc-primary" disabled={!wizard.canContinue} onClick={wizard.onNext}><ArrowRight size={15}/> Próximo</button></nav>
@@ -91,7 +119,7 @@ export function GenerationWorkspace({kind,heading,data,children,interpolationCon
   </div>
   {data.error && <p className="gen-error" role="alert">{data.error}</p>}
  </aside>
- ) : <aside className="gen-sidebar gen-sidebar--wizard">{stage==='projeto'?<><div className="gen-sidebar-title">Projeto • {heading}</div><div className="gen-controls"><ProjectSourcePicker scope={`generation-${kind}`} projects={data.projects} projectId={data.projectId} loading={data.busy} onProjectChange={id=>void chooseProject(id)} onImport={full=>data.loadLocal(full)} onClearImport={()=>void data.load("")}/>{data.busy&&<p className="gen-note">Carregando projeto da nuvem...</p>}{data.project?<div className="gen-wizard-project"><strong>Projeto selecionado</strong><span>{projectTitle(data.project.project||{id:data.projectId||'Arquivo importado'})}</span></div>:!data.busy&&<div className="gen-project-empty">Selecione um projeto para carregar os dados do imóvel e as glebas.</div>}{flowNavigation}</div></>:stage==='dados'?<>
+ ) : <aside className="gen-sidebar gen-sidebar--wizard">{stage==='projeto'?<><div className="gen-sidebar-title">Projeto • {heading}</div><div className="gen-controls"><ProjectSourcePicker scope={`generation-${kind}`} projects={data.projects} projectId={data.projectId} loading={data.busy} onProjectChange={id=>void chooseProject(id)} onImport={importProject} onClearImport={clearProject}/>{data.busy&&<p className="gen-note">Carregando projeto da nuvem...</p>}{data.project?<div className="gen-wizard-project"><strong>Projeto selecionado</strong><span>{projectTitle(data.project.project||{id:data.projectId||'Arquivo importado'})}</span></div>:!data.busy&&<div className="gen-project-empty">Selecione um projeto para carregar os dados do imóvel e as glebas.</div>}{flowNavigation}</div></>:stage==='dados'?<>
 <div className="gen-sidebar-title">{stageLabels.dados} • {heading}</div>
 <div className="gen-controls">{data.project&&<div className="gen-wizard-project"><strong>Projeto selecionado</strong><span>{projectTitle(data.project.project||{id:data.projectId||'Arquivo importado'})}</span><button type="button" onClick={()=>setStage('projeto')}>Trocar projeto</button></div>}{data.busy?<p className="gen-note">Carregando projeto...</p>:data.project?children:<p className="gen-note">Volte à primeira etapa e selecione um projeto.</p>}{flowNavigation}</div>
 </>:stage==='interpolacao'?<>

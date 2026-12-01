@@ -9,7 +9,9 @@ import { ProjectSourcePicker } from '../../components/ProjectSourcePicker';
 import { writeOfflineDraft } from '../../lib/offlineDraftStore';
 import { readFileAsDataUrl } from '../../lib/readFileAsDataUrl';
 import { DocumentWorkflowBar } from '../../components/layout/DocumentWorkflowBar';
+import { GENERATION_STUDIO_TOOL_EVENT, setGenerationStudioProjectSelection, setGenerationStudioSection, type GenerationStudioToolEventDetail } from '../../components/layout/generationStudioTools';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, FileText, Map as MapIcon, Palette, PenLine, Printer, RotateCcw, Save, WandSparkles, Trash2, X, Edit3, Undo2, Redo2 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import {useLocation,useNavigate} from 'react-router-dom';
@@ -62,6 +64,8 @@ const sheetPatchChanged=(current:SheetSettings,patch:Partial<SheetSettings>)=>Ob
 });
 const fileExport=(name:string,body:string,mime:string)=>{const a=document.createElement('a');const u=URL.createObjectURL(new Blob([body],{type:mime}));a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);};
 const dateToday=()=>new Date().toLocaleDateString('pt-BR');
+const technicalStudioStepByTool:Record<string,'project'|'data'|'edit'|'sheet'>={project:'project',data:'data',edit:'edit',sheet:'sheet'};
+const normalizeStudioPath=(path:string)=>path.replace(/\/+$/,'')||'/';
 const downloadHtml=(svg:string,title:string,paper:'A4'|'A3')=>`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${title.replace(/</g,'')}</title><style>html,body{margin:0;background:#fff}svg{display:block;width:100%;max-height:100vh}.sheet-page{page-break-after:always;break-after:page}.sheet-page:last-child{page-break-after:auto;break-after:auto}@media print{@page{size:${paper} landscape;margin:0}svg{width:100vw;height:100vh}}</style></head><body>${svg}</body></html>`;
 
 export function TechnicalSheetsPage(){
@@ -72,8 +76,9 @@ export function TechnicalSheetsPage(){
  const accountId=String(session?.user?.id||session?.user?.email||'');
  const routeProjectAttempt=useRef('');
  const [prefs,setPrefs]=useState<Record<string,unknown>>({}),[settings,setSettings]=useState<SheetSettings>(defaultSheet),[dirty,setDirty]=useState(false),[saving,setSaving]=useState(false),[loading,setLoading]=useState(false),[message,setMessage]=useState('');
- const [tab,setTab]=useState<'project'|'custom'>('project'),[projectStep,setProjectStep]=useState<0|1>(0),[section,setSection]=useState<'prancha'|'mapa'|'perfil'|'assinatura'>('prancha'),[previewZoom,setPreviewZoom]=useState(100),[downloadOpen,setDownloadOpen]=useState(false),[editingOpen,setEditingOpen]=useState(false);
+  const [tab,setTab]=useState<'project'|'custom'>('project'),[projectStep,setProjectStep]=useState<0|1>(0),[section,setSection]=useState<'prancha'|'mapa'|'perfil'|'assinatura'>('prancha'),[previewZoom,setPreviewZoom]=useState(100),[downloadOpen,setDownloadOpen]=useState(false),[downloadPosition,setDownloadPosition]=useState<{top:number;left:number}|null>(null),[editingOpen,setEditingOpen]=useState(false);
  const [preExportCheck,setPreExportCheck]=useState<{issues:ExportReadinessIssue[];run:()=>void}|null>(null);
+  const downloadButtonRef=useRef<HTMLButtonElement>(null);
  const viewerRef=useRef<HTMLDivElement>(null);
  const [newMapName,setNewMapName]=useState('');
  const [mode,setMode]=useState<'none'|'line'|'road'|'edit'>('none');
@@ -112,6 +117,29 @@ export function TechnicalSheetsPage(){
  const projectUf=text(full?.project?.stateCode||full?.project?.uf).toUpperCase();
  const sheetFeatureKey=isComposite?'__imovel_completo__':(polys.find(p=>p.id===featureId)?.id||polys[0]?.id||'');
  const polygon=isComposite?(polys[0]||null):(polys.find(p=>p.id===featureId)||polys[0]||null);
+ useEffect(()=>{
+  const currentPath=normalizeStudioPath(location.pathname);
+  if(currentPath!=='/pranchas')return;
+  const onStudioTool=(event:Event)=>{
+   const detail=(event as CustomEvent<GenerationStudioToolEventDetail>).detail;
+   if(normalizeStudioPath(detail.pathname)!==currentPath)return;
+   const tool=technicalStudioStepByTool[detail.toolId];
+   if(!tool)return;
+   if(tool==='project'){setTab('project');setProjectStep(0);setEditingOpen(false);return;}
+   if(!polygon)return;
+   if(tool==='data'){setTab('project');setProjectStep(1);setEditingOpen(false);return;}
+   setTab('custom');setSection('prancha');setEditingOpen(tool==='edit');
+  };
+  window.addEventListener(GENERATION_STUDIO_TOOL_EVENT,onStudioTool);
+  return()=>window.removeEventListener(GENERATION_STUDIO_TOOL_EVENT,onStudioTool);
+ },[location.pathname,polygon]);
+ useEffect(()=>{
+  const tool=tab==='project'?(projectStep===0?'project':'data'):editingOpen?'edit':'sheet';
+  setGenerationStudioSection('/pranchas',tool);
+ },[tab,projectStep,editingOpen]);
+ useEffect(()=>{
+  setGenerationStudioProjectSelection('/pranchas',Boolean(projectId&&full&&!loading));
+ },[projectId,full,loading]);
  const userKey=String(session?.user?.id||session?.user?.email||'local');
  const croqui=useMemo<CroquiSettings|null>(()=>polygon&&projectId?readCroquiSettingsForDocument(record(prefs.options),projectId,polygon.id,userKey,text(prefs.responsibleTechnician),isComposite,polys.length===1):null,[polygon,projectId,prefs,userKey,polys.length,isComposite]);
  const municipality=[text(full?.project?.municipality||full?.project?.city),text(full?.project?.stateCode||full?.project?.uf)].filter(Boolean).join('/');
@@ -711,6 +739,18 @@ export function TechnicalSheetsPage(){
   const issues=buildSheetExportIssues(batch);
   setPreExportCheck({issues,run:()=>batch?performExportBatchAll(type):performExportFile(type)});
  };
+ useEffect(()=>{
+  if(!downloadOpen)return;
+  const dismiss=(event:PointerEvent)=>{
+   const target=event.target;
+   if(target instanceof Element&&(target.closest('.doc-download-menu--portal')||target.closest('.technical-sheet-workspace .doc-menu-wrap')))return;
+   setDownloadOpen(false);
+  };
+  const onKeyDown=(event:KeyboardEvent)=>{if(event.key==='Escape')setDownloadOpen(false);};
+  document.addEventListener('pointerdown',dismiss);
+  document.addEventListener('keydown',onKeyDown);
+  return()=>{document.removeEventListener('pointerdown',dismiss);document.removeEventListener('keydown',onKeyDown);};
+ },[downloadOpen]);
  const continueSheetExport=()=>{const run=preExportCheck?.run;setPreExportCheck(null);run?.();};
  const names=polygon?.vertices.map((_,i)=>settings.names[i]||croqui?.names[i]||`V-${String(i+1).padStart(2,'0')}`)||[];
  const lineCount=(croqui?.lines?.length||0)+settings.technicalLines.length,easementCount=(croqui?.easements?.filter(road=>road.visible!==false).length||0)+settings.sheetRoads.length;
@@ -726,8 +766,25 @@ export function TechnicalSheetsPage(){
     if(index===1){setTab('project');setProjectStep(1);setEditingOpen(false);return;}
     setTab('custom');setSection('prancha');setEditingOpen(index===2);
   }}
-  startActions={<div className="doc-menu-wrap"><button type="button" className="doc-workflow-action doc-outline" disabled={!polygon} aria-haspopup="menu" aria-expanded={downloadOpen} onClick={()=>setDownloadOpen(!downloadOpen)}><Download size={15}/> Baixar</button>{downloadOpen&&<div className="doc-download-menu" role="menu"><button role="menuitem" onClick={()=>beginSheetExport('svg')}>SVG vetorial (atual)</button><button role="menuitem" onClick={()=>beginSheetExport('html')}>HTML (atual)</button><button role="menuitem" onClick={()=>beginSheetExport('pdf')}><Printer size={14}/> Imprimir / PDF (atual)</button>{polys.length>1&&<><hr style={{margin:'4px 0',borderColor:'#e2e8f0'}}/><button role="menuitem" onClick={()=>beginSheetExport('pdf',true)}><Printer size={14}/> Imprimir / PDF — Todas ({polys.length} áreas 1 por 1)</button><button role="menuitem" onClick={()=>beginSheetExport('html',true)}>HTML — Todas ({polys.length} áreas 1 por 1)</button><button role="menuitem" onClick={()=>beginSheetExport('svg',true)}>SVG vetorial — Todas ({polys.length} áreas 1 por 1)</button></>}</div>}</div>}
-   actions={tab==='custom'?<>
+  startActions={
+    <div className="doc-menu-wrap">
+      <button ref={downloadButtonRef} type="button" className="doc-workflow-action doc-outline" disabled={!polygon} aria-haspopup="menu" aria-expanded={downloadOpen} onClick={e=>{
+        if(downloadOpen){setDownloadOpen(false);return;}
+        const rect=e.currentTarget.getBoundingClientRect();
+        const maxHeight=Math.min(window.innerHeight*.7,420);
+        const left=Math.max(8,Math.min(rect.left,window.innerWidth-228));
+        const top=Math.max(8,Math.min(rect.bottom+6,window.innerHeight-maxHeight-8));
+        setDownloadPosition({top,left});setDownloadOpen(true);
+      }}><Download size={15}/> Baixar</button>
+      {downloadOpen&&downloadPosition&&createPortal(<div className="doc-download-menu doc-download-menu--portal" role="menu" style={{position:'fixed',top:downloadPosition.top,left:downloadPosition.left,right:'auto',bottom:'auto',zIndex:10000,maxHeight:'min(70vh,420px)'}}>
+        <button role="menuitem" onClick={()=>beginSheetExport('svg')}>SVG vetorial (atual)</button>
+        <button role="menuitem" onClick={()=>beginSheetExport('html')}>HTML (atual)</button>
+        <button role="menuitem" onClick={()=>beginSheetExport('pdf')}><Printer size={14}/> Imprimir / PDF (atual)</button>
+        {polys.length>1&&<><hr style={{margin:'4px 0',borderColor:'#e2e8f0'}}/><button role="menuitem" onClick={()=>beginSheetExport('pdf',true)}><Printer size={14}/> Imprimir / PDF — Todas ({polys.length} áreas 1 por 1)</button><button role="menuitem" onClick={()=>beginSheetExport('html',true)}>HTML — Todas ({polys.length} áreas 1 por 1)</button><button role="menuitem" onClick={()=>beginSheetExport('svg',true)}>SVG vetorial — Todas ({polys.length} áreas 1 por 1)</button></>}
+      </div>,document.body)}
+    </div>
+  }
+  actions={tab==='custom'?<>
     <button type="button" className="doc-workflow-action doc-primary" disabled={saving||!polygon||!dirty} onClick={()=>void save()}><Save size={15}/>{saving?'Salvando...':'Salvar alterações'}</button>
     {editingOpen&&<button type="button" className="doc-workflow-action doc-outline" disabled={!polygon} onClick={()=>{setDownloadOpen(false);setEditingOpen(false);}}><PenLine size={15}/>Pré-visualizar</button>}
    </>:undefined}

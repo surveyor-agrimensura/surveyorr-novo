@@ -176,6 +176,12 @@ body .workspace-shell.document-workflow{grid-template-rows:minmax(0,1fr)!importa
 .workspace-shell.document-workflow .doc-root.technical-sheet-workspace .doc-panel{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .workspace-shell.document-workflow .doc-root.technical-sheet-workspace .doc-step-navigation{position:sticky;bottom:0;z-index:4;flex:0 0 auto;margin-top:auto;padding:13px 0 8px;background:#fff;box-shadow:0 -5px 12px rgba(16,42,67,.06)}
 .workspace-shell.document-workflow .doc-root.technical-sheet-workspace .doc-main>.doc-preview-step-navigation{position:sticky;bottom:0;z-index:4;flex:0 0 auto;margin:0;padding:12px 16px;background:#fff;box-shadow:0 -5px 12px rgba(16,42,67,.06)}
+.workspace-shell.document-workflow .doc-root.technical-sheet-workspace>.doc-workflow-bar{position:relative;z-index:1000;overflow:visible}
+.workspace-shell.document-workflow .doc-root.technical-sheet-workspace .doc-menu-wrap{position:relative;z-index:1001}
+.workspace-shell.document-workflow .doc-root.technical-sheet-workspace .doc-download-menu{z-index:1002}
+.doc-download-menu--portal{box-sizing:border-box;display:flex;flex-direction:column;gap:2px;min-width:220px;max-width:min(360px,calc(100vw - 16px));padding:5px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;box-shadow:0 8px 24px #102a4326;color:#173b62}
+.doc-download-menu--portal button{box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;min-height:38px;padding:8px 10px;border:0;border-radius:4px;background:transparent;color:inherit;font:inherit;font-size:13px;text-align:left;cursor:pointer}
+.doc-download-menu--portal button:hover{background:#eef4fb}
 @media screen and (min-width:721px) and (max-width:980px){
  .workspace-shell.document-workflow .doc-root.technical-sheet-workspace .doc-layout{grid-template-columns:minmax(300px,360px) minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important}
 }

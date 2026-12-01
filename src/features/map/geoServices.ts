@@ -35,22 +35,37 @@ export function layersForUF(uf:string):OfficialLayer[]{
  if(!/^[A-Z]{2}$/.test(uf.toUpperCase()))return [];
  return [{id:`sicar-${uf.toLowerCase()}`,name:`Imóveis rurais – SICAR / ${uf.toUpperCase()}`,group:GEO_GROUPS[0],source:'SICAR / SFB',url:SICAR,layers:`sicar:sicar_imoveis_${uf.toLowerCase()}`,uf,color:'#d0b200'}];
 }
-/** Camadas de referência mostradas no painel principal para o estado do projeto. */
+/** Camadas de referência mostradas no painel principal para o estado do projeto. Reutiliza layersForUF para evitar divergência. */
 export function recommendedLayersForUF(uf:string):OfficialLayer[]{
  const code=uf.trim().toUpperCase();
- if(code==='BA')return BAHIA_LAYERS.filter(layer=>['cefir-limite','cefir-app','cefir-reserva'].includes(layer.id));
  if(!BRAZIL_UFS.has(code))return [];
- return [{id:`sicar-${code.toLowerCase()}`,name:'Limite de propriedade',group:GEO_GROUPS[0],source:'SICAR / SFB',url:SICAR,layers:`sicar:sicar_imoveis_${code.toLowerCase()}`,uf:code,color:'#d0b200'}];
+ const all=layersForUF(code);
+ if(code==='BA')return all.filter(layer=>['cefir-limite','cefir-app','cefir-reserva'].includes(layer.id));
+ // Para outros estados, layersForUF já retorna apenas SICAR; ajusta o nome para "Limite de propriedade".
+ return all.map(layer=>({...layer,name:'Limite de propriedade'}));
 }
 /** O Worker permite /wms?target=<endpoint>, com opções WMS na query externa. */
 export function layerProxyUrl(layer:OfficialLayer){return `${GEOSERVICES_BASE}/wms?target=${encodeURIComponent(layer.url)}`;}
 /** Legenda WMS publicada pela fonte. */
 export function officialLayerLegendUrl(layer:OfficialLayer){return `${layerProxyUrl(layer)}&SERVICE=WMS&VERSION=1.1.1&REQUEST=GetLegendGraphic&FORMAT=image/png&LAYER=${encodeURIComponent(layer.layers)}&WIDTH=20&HEIGHT=20`;}
-export function haversine(a:[number,number],b:[number,number]){
+
+// Cache simples para resultados de haversine para evitar recálculos em loops intensivos
+const haversineCache = new Map<string, number>();
+function getCachedHaversine(a:[number,number],b:[number,number]): number {
+ const key = `${a[0]},${a[1]}-${b[0]},${b[1]}`;
+ if (haversineCache.has(key)) return haversineCache.get(key)!;
+
  const rad=Math.PI/180, dLat=(b[0]-a[0])*rad,dLon=(b[1]-a[1])*rad;
  const h=Math.sin(dLat/2)**2+Math.cos(a[0]*rad)*Math.cos(b[0]*rad)*Math.sin(dLon/2)**2;
- return 12742000*Math.asin(Math.min(1,Math.sqrt(h)));
+ const result = 12742000*Math.asin(Math.min(1,Math.sqrt(h)));
+ haversineCache.set(key, result);
+ return result;
 }
+
+export function haversine(a:[number,number],b:[number,number]){
+ return getCachedHaversine(a, b);
+}
+
 /** Área esférica aproximada (m²), não substitui cálculo geodésico certificado. */
 export function polygonMeasures(coords:number[][]){
  if(coords.length<3)return {area:0,perimeter:0};

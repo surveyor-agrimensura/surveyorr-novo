@@ -1,4 +1,4 @@
-import { Compass, Database, FilePenLine, FileText, Folder, FolderKanban, Grid3X3, Leaf, Map, MapPinned, Mountain, PanelsTopLeft, ShieldCheck, SlidersHorizontal, Table2, type LucideIcon } from 'lucide-react';
+import { Compass, Database, FilePenLine, FileText, Folder, FolderKanban, Grid3X3, Leaf, Map, MapPinned, Mountain, PanelsTopLeft, ScanLine, ShieldCheck, SlidersHorizontal, Table2, type LucideIcon } from 'lucide-react';
 
 // Todos os módulos listados têm uma rota funcional.
 export type ToolItem = { label: string; summary: string; icon: LucideIcon; href: string };
@@ -22,8 +22,12 @@ export const toolGroups: ToolGroup[] = [
     { label: 'Projetos', summary: 'Armazenamento na nuvem', icon: FolderKanban, href: '/nuvem/' },
     { label: 'Central de Lotes', summary: 'Gerar dossiê completo 1 por 1 por lote/gleba em ZIP', icon: Grid3X3, href: '/central-lotes/' },
     { label: 'Acervos Oficiais', summary: 'SIGEF, INCRA e portais públicos', icon: Database, href: '/acervos/' },
-    { label: 'Loteamentos / REURB', summary: 'Regularização fundiária e quadras', icon: Folder, href: '/loteamento-reurb/' },
-    { label: 'Personalização', summary: 'Logotipo, assinatura e modelos da empresa', icon: SlidersHorizontal, href: '/customizacao/' }
+    { label: 'Loteamentos / REURB', summary: 'Regularização fundiária e quadras', icon: Folder, href: '/loteamento-reurb/' }
+  ] },
+  { label: 'OUTRAS FUNÇÕES', tools: [
+    { label: 'Verificação Preventiva SIGEF', summary: 'Análise com IA antes de enviar ao SIGEF', icon: ShieldCheck, href: '/verificacao-sigef/' },
+    { label: 'Reconhecimento de Terreno', summary: 'Análise de projeto e reconhecimento via satélite', icon: ScanLine, href: '/analise-terreno/' },
+    { label: 'Personalização', summary: 'Logotipo, assinatura, perfil e dashboard', icon: SlidersHorizontal, href: '/customizacao/' }
   ] }
 ];
 

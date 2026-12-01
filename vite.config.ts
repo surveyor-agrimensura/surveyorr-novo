@@ -8,6 +8,13 @@ export default defineConfig({
   server: {
     port: 5500,
     strictPort: true,
+    proxy: {
+      '/api/terrain': {
+        target: 'https://elevation-tiles-prod.s3.amazonaws.com',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/terrain/, '/terrarium'),
+      },
+    },
     // A API original permite explicitamente localhost:5500 no CORS.
   },
   preview: { port: 5501 },

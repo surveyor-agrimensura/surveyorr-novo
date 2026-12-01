@@ -38,4 +38,13 @@ export async function writeMapDraftSnapshot(
   } catch { /* IndexedDB pode continuar oferecendo recuperação */ }
   return indexedDbResults.every(Boolean) || mirrored;
 }
-import { writeOfflineDraft } from '../../lib/offlineDraftStore';
+import { removeOfflineDraft, writeOfflineDraft } from '../../lib/offlineDraftStore';
+
+/** Remove as cópias temporárias do editor ao fechar a sessão do mapa. */
+export async function clearMapDraftSnapshot(storage: Pick<Storage, 'removeItem'>, keys: ReturnType<typeof mapDraftKeys>): Promise<void> {
+  const ephemeralKeys = [keys.draft, keys.metadata, keys.versions, keys.sync];
+  await Promise.all(ephemeralKeys.map(key => removeOfflineDraft(key)));
+  for (const key of ephemeralKeys) {
+    try { storage.removeItem(key); } catch { /* IndexedDB já foi limpa quando disponível */ }
+  }
+}

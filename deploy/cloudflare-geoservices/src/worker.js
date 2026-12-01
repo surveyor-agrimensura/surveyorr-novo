@@ -1,4 +1,4 @@
-const VERSION = '1.0.0-rc.185.74';
+const VERSION = '1.0.0-rc.185.78';
 // Surveyor 21.11.5: proxy oficial online para SICAR/CAR, CEFIR/INEMA e INCRA/SIGEF/SNCI.
 
 const ALLOWED_HOSTS = new Set([
@@ -751,6 +751,56 @@ function detectKind(pathname) {
   return 'wms';
 }
 
+async function terrainTileResponse(request, pathname, env = {}) {
+  const match = pathname.match(/^\/terrain\/(\d+)\/(\d+)\/(\d+)\.png$/);
+  if (!match) return withCors(json({ ok: false, error: 'Rota de bloco de relevo inválida.' }, 404), request, env);
+
+  const [, zoomText, xText, yText] = match;
+  const z = Number(zoomText), x = Number(xText), y = Number(yText);
+  if (!Number.isInteger(z) || z < 0 || z > 15 || !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) {
+    return withCors(json({ ok: false, error: 'Coordenada de bloco inválida.' }, 400), request, env);
+  }
+
+  const upstreamUrl = `https://elevation-tiles-prod.s3.amazonaws.com/terrarium/${z}/${x}/${y}.png`;
+  let upstream;
+  try {
+    upstream = await fetch(upstreamUrl, {
+      method: request.method,
+      signal: AbortSignal.timeout(20000),
+      headers: { Accept: 'image/png' }
+    });
+  } catch {
+    return withCors(json({ ok: false, error: 'Não foi possível consultar o bloco de relevo.' }, 502), request, env);
+  }
+
+  const contentType = String(upstream.headers.get('content-type') || '').toLowerCase();
+  if (!upstream.ok || !contentType.startsWith('image/png')) {
+    return withCors(json({ ok: false, error: `Fonte de relevo respondeu HTTP ${upstream.status}.` }, 502), request, env);
+  }
+
+  const contentLength = Number(upstream.headers.get('content-length') || 0);
+  if (contentLength > 4 * 1024 * 1024) {
+    return withCors(json({ ok: false, error: 'Bloco de relevo maior que o limite.' }, 502), request, env);
+  }
+
+  let body = null;
+  if (request.method !== 'HEAD') {
+    body = await upstream.arrayBuffer();
+    if (!body.byteLength || body.byteLength > 4 * 1024 * 1024) {
+      return withCors(json({ ok: false, error: 'Bloco de relevo vazio ou maior que o limite.' }, 502), request, env);
+    }
+  }
+
+  const headers = new Headers({
+    'content-type': 'image/png',
+    'cache-control': 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400',
+    'x-georural-version': VERSION,
+    'x-georural-upstream': 'elevation-tiles-prod.s3.amazonaws.com'
+  });
+  if (contentLength > 0) headers.set('content-length', String(contentLength));
+  return withCors(new Response(body, { status: 200, headers }), request, env);
+}
+
 export default {
   async fetch(request, env = {}, ctx = null) {
     const url = new URL(request.url);
@@ -776,8 +826,12 @@ export default {
         country: request.cf?.country || null,
         allowedHosts: Array.from(ALLOWED_HOSTS),
         upstreamStrategy: 'Cloudflare Worker unificado: INEMA/GeoBahia + INCRA/SIGEF/SNCI',
-        routes: ['/resolve?target=<url>&layer=<name>&title=<title>', '/wms-url/<payload>', '/wfs-url/<payload>', '/info-url/<payload>', '/wms?target=<url>', '/wfs?target=<url>']
+        routes: ['/resolve?target=<url>&layer=<name>&title=<title>', '/terrain/{z}/{x}/{y}.png', '/wms-url/<payload>', '/wfs-url/<payload>', '/info-url/<payload>', '/wms?target=<url>', '/wfs?target=<url>']
       });
+    }
+
+    if (url.pathname.startsWith('/terrain/')) {
+      return terrainTileResponse(request, url.pathname, env);
     }
 
     if (url.pathname === '/resolve' || url.pathname === '/api/geoservices/resolve') {

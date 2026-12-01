@@ -8,13 +8,14 @@ type DocumentWorkflowBarProps = {
   variant?: 'default' | 'croqui';
   centerContent?: ReactNode;
   steps?: string[];
+  stepIds?: string[];
   currentStep?: number;
   onStepChange?: (index: number) => void;
   actions?: ReactNode;
   startActions?: ReactNode;
 };
 
-export function DocumentWorkflowBar({ label, variant = 'default', centerContent, steps, currentStep, onStepChange, actions, startActions }: DocumentWorkflowBarProps) {
+export function DocumentWorkflowBar({ label, variant = 'default', centerContent, steps, stepIds, currentStep, onStepChange, actions, startActions }: DocumentWorkflowBarProps) {
   const visibleSteps = steps ?? [];
   const activeStep = currentStep ?? 0;
   return (
@@ -31,7 +32,7 @@ export function DocumentWorkflowBar({ label, variant = 'default', centerContent,
         {visibleSteps.map((step, index) => {
           const content = <><span className="doc-workflow-number">{index < activeStep ? <Check size={13} /> : index + 1}</span><span>{step}</span></>;
           return (
-            <li key={step} className={index === activeStep ? 'is-current' : index < activeStep ? 'is-complete' : ''} aria-current={index === activeStep ? 'step' : undefined}>
+            <li key={step} id={stepIds?.[index]} className={index === activeStep ? 'is-current' : index < activeStep ? 'is-complete' : ''} aria-current={index === activeStep ? 'step' : undefined}>
               {onStepChange ? <button type="button" onClick={() => onStepChange(index)}>{content}</button> : content}
             </li>
           );

@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | Frontend (`dist/`) | GitHub Pages ou Cloudflare Pages (`surveyor-agrimensura`) | Automático ao dar push na `main` |
 | `surveyor-api`, `surveyor-save`, `surveyor-support`, `surveyor-geoservices` | Appwrite Functions (projeto `surveyor-georural-pro`) | Upload manual `.tar.gz` ou integração Git no Console |
-| Worker de geoserviços | Cloudflare Workers (`deploy/cloudflare-geoservices`) | `wrangler deploy`. **Subir o arquivo no Git não atualiza o Worker em produção** |
+| Worker de geoserviços | Cloudflare Workers (`deploy/cloudflare-geoservices`) | `wrangler deploy`. **Subir o arquivo no Git não atualiza o Worker em produção**. Publique o Worker antes do frontend quando o release habilitar uma rota que o Worker ainda não atende; o mapa 3D usa `/terrain/{z}/{x}/{y}.png` e está desativado no release atual. |
 
 Domínio: `www.surveyorr.com.br` (arquivo `public/CNAME`). Não altere os registros DNS de API, loja, e-mail ou pagamentos.
 

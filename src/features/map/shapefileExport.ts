@@ -16,7 +16,10 @@ export type ShapeTarget='seia-cefir-ba'|'sicar-car'|'sigef-incra'|'qgis-arcgis'|
 
 const pointValid=(p:unknown):p is XY=>Array.isArray(p)&&p.length>=2&&p.slice(0,2).every(v=>typeof v==='number'&&Number.isFinite(v))&&Math.abs(p[0])<=180&&Math.abs(p[1])<=90;
 function toSirgasCoordinates(value:unknown):unknown{
- if(pointValid(value))return [...proj4(wgs84,sirgas2000,[value[0],value[1]]),...value.slice(2)];
+ if(pointValid(value)){
+  try{return [...proj4(wgs84,sirgas2000,[value[0],value[1]]),...value.slice(2)];}
+  catch(error){throw new Error(`Falha ao converter coordenadas para SIRGAS 2000: ${error instanceof Error?error.message:String(error)}. Verifique se as coordenadas estão dentro dos limites válidos.`);}
+ }
  return Array.isArray(value)?value.map(toSirgasCoordinates):value;
 }
 function close(ring:XY[]):XY[]{if(!ring.length)return ring;const [f,l]=[ring[0],ring[ring.length-1]];return f[0]===l[0]&&f[1]===l[1]?ring:[...ring,f];}

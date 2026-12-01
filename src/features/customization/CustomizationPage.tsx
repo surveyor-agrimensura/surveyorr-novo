@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ArrowLeft, Building2, Check, FileText, FolderOpen, Layers, Leaf, LockKeyhole, Map, Mountain, PanelTop, PenLine, Save, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowLeft, Building2, Check, FileText, FolderOpen, Layers, Leaf, LockKeyhole, Map, Mountain, PanelTop, PenLine, Save, ShieldCheck, SlidersHorizontal, User, X } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { getDocumentCustomization, saveDocumentCustomization } from './customizationApi';
 import { SignaturePadControl } from '../../components/SignaturePadControl';
 import { FileUploadField, type UploadProgressReporter } from '../../components/FileUploadField';
 import {requestConfirmation} from '../../components/ConfirmDialogHost';
+import { ProfileDashboard } from './ProfileDashboard';
 import './customization.css';
 
 function readUploadDataUrl(file: File, reportProgress: UploadProgressReporter): Promise<string> {
@@ -24,12 +25,13 @@ type Preferences = {
  options:Record<string, unknown>;
 };
 type Model = {id:string;name:string;image?:string;restricted?:boolean};
-type ModuleId='empresa'|'tecnico'|'memorial'|'mapas'|'pranchas'|'planialtimetria'|'perimetro'|'ambiental'|'car'|'loteamento';
+type ModuleId='empresa'|'tecnico'|'memorial'|'mapas'|'pranchas'|'planialtimetria'|'perimetro'|'ambiental'|'car'|'loteamento'|'perfil';
 const models:Model[]=[
  {id:'standard',name:'Padrão do Surveyor'}, {id:'dourado',name:'Dourado',image:'01_Dourado.webp'}, {id:'ciano',name:'Ciano',image:'02_Ciano.webp'},
  {id:'verde',name:'Verde',image:'03_Verde.webp'}, {id:'amarelo',name:'Amarelo',image:'04_Amarelo.webp'}, {id:'agro-mais',name:'Agro+',image:'05_AgroMais.webp',restricted:true}
 ];
 const modules:{id:ModuleId;title:string;caption:string;icon:typeof FileText;configurable:boolean}[]=[
+ {id:'perfil',title:'Meu Perfil',caption:'Dados da conta, dashboard de produtividade e sair',icon:User,configurable:true},
  {id:'empresa',title:'Dados da empresa',caption:'Identificação, contato e logotipo',icon:Building2,configurable:true},
  {id:'tecnico',title:'Responsável técnico e assinatura',caption:'Dados profissionais e assinatura',icon:PenLine,configurable:true},
  {id:'memorial',title:'Memorial descritivo',caption:'Modelo e opções do documento',icon:FileText,configurable:true},
@@ -57,7 +59,7 @@ function normalize(raw:Record<string,unknown>):Preferences{
 function Toggle({title,checked,change}:{title:string;checked:boolean;change:(next:boolean)=>void}){return <label className="custom-toggle"><input type="checkbox" checked={checked} onChange={e=>change(e.target.checked)}/><span>{title}</span></label>}
 function SettingGroup({title,children}:{title:string;children:ReactNode}){return <section className="custom-box"><h3>{title}</h3>{children}</section>}
 export function CustomizationPage(){
- const {session}=useAuth();
+ const {session,signOut}=useAuth();
  const [selected,setSelected]=useState<ModuleId|null>(null);
  const [stored,setStored]=useState<Preferences>(initial);
  const [draft,setDraft]=useState<Preferences>(initial);
@@ -123,7 +125,8 @@ export function CustomizationPage(){
    {loading&&<p className="custom-loading">Carregando personalização da conta...</p>}
    {!loading&&!loaded&&<button className="custom-button" onClick={()=>void fetchSettings()}>Tentar novamente</button>}
     {loaded&&!selected&&<><div className="custom-summary"><div><strong>Preferências da conta</strong><span>Compartilhadas pelos módulos disponíveis.</span></div><button className="custom-button outline" onClick={()=>void fetchSettings()} disabled={touched}>Atualizar dados</button></div><div className="custom-grid">{modules.map(m=>{const Icon=m.icon;return <button type="button" key={m.id} disabled={!m.configurable} className={`custom-module ${!m.configurable?'unavailable':''}`} onClick={()=>choose(m.id)}><span className="custom-module-icon"><Icon size={25}/></span><span className="custom-module-body"><b>{m.title}</b><small>{m.configurable?m.caption:'Modelo padrão do sistema'}</small><em>{m.configurable?'Personalizar':'Sem personalização'}</em></span>{!m.configurable?<LockKeyhole size={16}/>:<span className="custom-module-arrow">›</span>}</button>})}</div></>}
-    {loaded&&selected&&<><div className="custom-edit-top"><div><small>EDITANDO</small><h2>{active?.title}</h2></div><button className="custom-button outline" onClick={()=>touched?restore():setSelected(null)}><ArrowLeft size={16}/> Voltar às opções</button></div>
+    {loaded&&selected==='perfil'&&<><div className="custom-edit-top"><div><small>PERFIL</small><h2>{active?.title}</h2></div><button className="custom-button outline" onClick={()=>setSelected(null)}><ArrowLeft size={16}/> Voltar às opções</button></div><ProfileDashboard onSignOut={()=>void signOut()}/></>}
+    {loaded&&selected&&selected!=='perfil'&&<><div className="custom-edit-top"><div><small>EDITANDO</small><h2>{active?.title}</h2></div><button className="custom-button outline" onClick={()=>touched?restore():setSelected(null)}><ArrowLeft size={16}/> Voltar às opções</button></div>
     <div className="custom-editor">
      {(selected==='empresa'||selected==='tecnico')&&<><SettingGroup title={selected==='empresa'?'Identificação e contato':'Identificação profissional'}><div className="custom-form-grid">{fields[selected].map(([key,label])=><label key={String(key)} className="custom-field"><span>{label}</span><input value={asText(draft[key])} onChange={e=>update(key,e.target.value)}/></label>)}</div></SettingGroup><SettingGroup title={selected==='empresa'?'Logotipo da empresa':'Assinatura reutilizável do responsável técnico'}><div className="custom-image-upload">{(selected==='empresa'?draft.logoDataUrl:draft.planDocumentSignatureDataUrl)?<img src={selected==='empresa'?draft.logoDataUrl:draft.planDocumentSignatureDataUrl} alt={selected==='empresa'?'Logotipo da empresa':'Assinatura do responsável técnico'}/>:<p>{selected==='empresa'?'Nenhum logotipo cadastrado':'Nenhuma assinatura cadastrada'}</p>}</div><div className="custom-upload-actions"><FileUploadField label={selected==='empresa'?'Importar logotipo':'Importar assinatura'} accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" maxBytes={2*1024*1024} description="PNG, JPEG ou WebP. A imagem será lida localmente." onFile={(file,reportProgress)=>loadImage(file,selected==='empresa'?'logoDataUrl':'planDocumentSignatureDataUrl',reportProgress)}/><button type="button" className="custom-button muted" onClick={()=>update(selected==='empresa'?'logoDataUrl':'planDocumentSignatureDataUrl','')}>{selected==='empresa'?'Remover logotipo':'Remover assinatura'}</button></div>{selected==='tecnico'&&<><p className="custom-signature-note">Assinatura padrão da conta. A assinatura do proprietário é anexada em cada documento.</p><SignaturePadControl label="Desenhar assinatura na tela" onApply={dataUrl=>update('planDocumentSignatureDataUrl',dataUrl)}/></>}</SettingGroup></>}
     {selected==='memorial'&&<><SettingGroup title="Modelo do Memorial Descritivo"><div className="custom-model-gallery">{selectableModels.map(model=><button className={`custom-template ${selectedModel===model.id?'active':''}`} type="button" key={model.id} onClick={()=>updateOptions({memorialTemplateId:model.id,memorialTemplateMode:model.id==='standard'?'standard':'custom',memorialTemplateUpdatedAt:new Date().toISOString()})}>{model.image?<img src={`/admin-models/${model.image}`} alt={`Pré-visualização ${model.name}`} loading="lazy" decoding="async"/>:<div className="custom-model-blank">MEMORIAL<br/>DESCRITIVO</div>}<b>{model.name}</b><small>{model.id==='standard'?'Modelo padrão':'Modelo personalizado'}</small>{selectedModel===model.id&&<Check className="custom-selected" size={18}/>}</button>)}</div></SettingGroup><SettingGroup title="Opções do Memorial Descritivo">{[['showLogo','Mostrar logotipo da empresa'],['showMap','Incluir página de croqui / mapa'],['showVertexTable','Mostrar quadro de vértices'],['showQr','Incluir QR Code no croqui'],['useSatellite','Usar imagem de satélite no mapa']].map(([key,title])=><Toggle key={key} title={title} checked={optionValue('memorial',key,true)} change={v=>subOptions('memorial',{[key]:v})}/>)}</SettingGroup></>}

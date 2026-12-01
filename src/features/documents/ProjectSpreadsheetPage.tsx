@@ -2,7 +2,8 @@ import { GlobalLoading } from '../../components/GlobalLoading';
 import { ProjectSourcePicker } from '../../components/ProjectSourcePicker';
 import { DocumentWorkflowBar } from '../../components/layout/DocumentWorkflowBar';
 import { GenerationPreviewEmptyState } from '../../components/layout/GenerationPreviewEmptyState';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { GENERATION_STUDIO_TOOL_EVENT, setGenerationStudioProjectSelection, setGenerationStudioSection, type GenerationStudioToolEventDetail } from '../../components/layout/generationStudioTools';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Download, FileSpreadsheet, Paintbrush, Palette, RotateCcw } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { listProjects, getProject, projectTitle, type Project, type ProjectFull } from '../projects/projectsApi';
@@ -16,6 +17,8 @@ import { utmFromWgs84 } from './utmGrid';
 import { downloadText } from '../map/mapFormats';
 import { LatestRequestSequence } from '../../lib/latestRequestSequence';
 import './documents.css';
+
+const workflowToolIds = ['project', 'spreadsheet', 'export'] as const;
 
 type SpreadsheetAppearance = { paperColor: string; tableColor: string; headerColor: string; borderColor: string; highlightColor: string; cellColors: Record<string, string> };
 const defaultAppearance: SpreadsheetAppearance = { paperColor: '#ffffff', tableColor: '#ffffff', headerColor: '#e8f1ff', borderColor: '#dbe4ed', highlightColor: '#ffe08a', cellColors: {} };
@@ -231,8 +234,8 @@ export function ProjectSpreadsheetPage() {
     setAppearance(current => ({ ...current, cellColors: { ...current.cellColors, [key]: current.highlightColor } }));
   };
 
-  const goToWorkflowStep = (step: number) => {
-    const next = Math.max(0, Math.min(2, currentStep + 1, step));
+  const goToWorkflowStep = useCallback((step: number) => {
+    const next = Math.max(0, Math.min(2, step));
     if (next > 0 && (!projectId || !full || loading)) {
       setError('Selecione ou aguarde o carregamento do projeto antes de continuar.');
       setCurrentStep(0);
@@ -250,7 +253,27 @@ export function ProjectSpreadsheetPage() {
         odsExportRef.current?.focus({ preventScroll: true });
       }
     });
-  };
+  }, [projectId, full, loading]);
+
+  useEffect(() => {
+    const onTool = (event: Event) => {
+      const detail = (event as CustomEvent<GenerationStudioToolEventDetail>).detail;
+      if (detail.pathname !== '/ods') return;
+      const step = workflowToolIds.indexOf(detail.toolId as typeof workflowToolIds[number]);
+      if (step < 0) return;
+      goToWorkflowStep(step);
+      if (step > 0 && (!projectId || !full || loading)) setGenerationStudioSection('/ods', 'project');
+    };
+    window.addEventListener(GENERATION_STUDIO_TOOL_EVENT, onTool);
+    return () => window.removeEventListener(GENERATION_STUDIO_TOOL_EVENT, onTool);
+  }, [goToWorkflowStep, projectId, full, loading]);
+
+  useEffect(() => {
+    setGenerationStudioSection('/ods', workflowToolIds[currentStep]);
+  }, [currentStep]);
+  useEffect(() => {
+    setGenerationStudioProjectSelection('/ods', Boolean(projectId && full && !loading));
+  }, [projectId, full, loading]);
 
   return (
     <main className="workspace-main doc-root">

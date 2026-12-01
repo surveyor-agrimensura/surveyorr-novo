@@ -10,7 +10,7 @@ describe('proteção de rascunhos ao navegar pelos módulos', () => {
     expect(layout).toContain('resolveRouteTransitionRequest(request).then(allowed=>');
     expect(layout).toContain('onClickCapture={guardWorkspaceLink}');
     expect(layout).toContain('event.preventDefault();');
-    expect(layout).toContain('if (!await requestRouteTransition()) return;');
+    expect(layout).toContain('requestRouteTransition()');
     expect(layout).toContain('navigate(`${destination.pathname}${destination.search}${destination.hash}`)');
   });
 

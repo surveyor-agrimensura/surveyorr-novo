@@ -2,6 +2,7 @@ const DATABASE = 'surveyor-offline-drafts';
 const STORE = 'drafts';
 const VERSION = 1;
 const MIGRATION_KEY = 'surveyor-offline-drafts-migrated-v1';
+import {safeJsonParse} from './safeUtils';
 
 type StoredDraft = { key: string; schemaVersion: number; savedAt: number; payload: unknown };
 let databasePromise: Promise<IDBDatabase> | null = null;
@@ -52,9 +53,12 @@ export async function readOfflineDraft<T>(key: string): Promise<T | null> {
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return null;
-    const value = JSON.parse(raw) as T;
-    void writeOfflineDraft(key, value);
-    return value;
+    const value = safeJsonParse<T | null>(key, null);
+    if (value) {
+      void writeOfflineDraft(key, value);
+      return value;
+    }
+    return null;
   } catch { return null; }
 }
 
@@ -80,7 +84,7 @@ export async function migrateLegacyOfflineDrafts(): Promise<number> {
       if (!key || !isDraftKey(key)) continue;
       const raw = window.localStorage.getItem(key);
       if (!raw || raw.length > 25_000_000) continue;
-      try { drafts.push({ key, payload: JSON.parse(raw) as unknown }); } catch { drafts.push({ key, payload: raw }); }
+      try { drafts.push({ key, payload: safeJsonParse<unknown>(key, raw) }); } catch { drafts.push({ key, payload: raw }); }
     }
   } catch { return 0; }
   for (const draft of drafts) if (await writeOfflineDraft(draft.key, draft.payload)) migrated++;

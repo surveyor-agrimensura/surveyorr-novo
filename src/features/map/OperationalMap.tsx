@@ -1,11 +1,11 @@
 import 'leaflet/dist/leaflet.css';
 import './map.css';
 import { projectOwners } from '../projects/projectOwners';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import * as L from 'leaflet';
 import type { Feature, FeatureCollection, Geometry, GeoJsonProperties } from 'geojson';
-import { ArrowLeft, Copy, Check, CheckCircle2, ChevronDown, Download, History, Home, Layers3, LocateFixed, Map as MapIcon, MapPin, Minus, Pentagon, Plus, Route, Save, Share2, Undo2, Redo2, Upload, X, MousePointer2, Circle, Square, Pencil, Trash2, RefreshCw, Ruler, SlidersHorizontal, Mountain, Globe2, Scissors, Crosshair, PanelRightClose, Waypoints, Grid3X3 } from 'lucide-react';
+import { ArrowLeft, Copy, Check, CheckCircle2, ChevronDown, Download, History, Home, Layers3, LocateFixed, Map as MapIcon, MapPin, Minus, Pentagon, Plus, Route, Save, Share2, Undo2, Redo2, Upload, X, MousePointer2, Circle, Square, Pencil, Trash2, RefreshCw, Ruler, SlidersHorizontal, Mountain, Globe2, Scissors, Crosshair, PanelRightClose, Waypoints, Grid3X3, MoreHorizontal, Printer } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import {requestConfirmation} from '../../components/ConfirmDialogHost';
 import {addRouteTransitionConfirmation} from '../../lib/routeTransitions';
@@ -17,9 +17,18 @@ import {fromProject,mergeConfrontantsIntoProperties,readConfrontants,saveConfron
 import {record} from '../memorial/memorialEngine';
 import type { Municipality } from './geoData';
 import { WorkSidebar, LayerCatalog, PointDialog, ValidationDialog, ImportDialog, baseProject, type MapProjectData, type ActiveLayer, type Modal, type Panel, type Issue } from './MapWorkPanels';
+import { TerrainRecognitionPanel } from './TerrainRecognition';
+import type { Globe3DController, GlobeBounds } from './Globe3D';
+// O editor 3D permanece disponível no servidor de desenvolvimento. Releases
+// de produção ficam em 2D até a rota pública de relevo estar pronta.
+const MAP_GLOBE_3D_ENABLED = import.meta.env.DEV;
+const Globe3D = MAP_GLOBE_3D_ENABLED
+ ? lazy(() => import('./Globe3D').then(module => ({ default: module.Globe3D })))
+ : null;
 import { FeatureDetailsPanel } from './FeatureDetailsPanel';
 import { layerProxyUrl, GEOSERVICES_BASE, haversine, type OfficialLayer } from './geoServices';
 import { officialInfoTargets, queryOfficialFeatureInfo, type OfficialInfoResult } from './officialFeatureInfo';
+import { mapRecommendationUF } from './mapRecommendationUF';
 import {toKml,toCsv,downloadText,kmlFeatures} from './mapFormats';
 import {isLegacyToolSelected,isMoreToolsSelected,legacyMapTools, type LegacyToolId} from './legacyToolCatalog';
 import {GlebaPanel} from './GlebaPanel';
@@ -31,9 +40,9 @@ import {ExportReadinessDialog} from '../../components/ExportReadinessDialog';
 import type {OfficialPropertyResult} from './propertyLookup';
 import {importPointFile} from './pointImport';
 import { buildPolygonFromBatch, importedPointBatches, visibleOnMap } from './importedPointPolygon';
-import { serializeMapFeature, restoreMapFeatures, mapFingerprint, hasVerifiedMapEdits } from './mapCloudPersistence';
-import { mapDraftKeys, writeMapDraftSnapshot } from './mapDraftStorage';
-import { readOfflineDraft, writeOfflineDraft } from '../../lib/offlineDraftStore';
+import { serializeMapFeature, restoreMapFeatures, mapFingerprint, hasVerifiedMapEdits, resolveProjectMapLoad } from './mapCloudPersistence';
+import { clearMapDraftSnapshot, mapDraftKeys, writeMapDraftSnapshot } from './mapDraftStorage';
+import { writeOfflineDraft } from '../../lib/offlineDraftStore';
 import { findMapSnap } from './mapSnap';
 import { measureMapGeometry } from './geometryMetrics';
 import { tarefaCaption, tarefaUnitForState } from '../../lib/agrarianMeasure';
@@ -43,14 +52,18 @@ import { svgTextOutline } from '../../lib/svgTextContrast';
 import {toShapefileZip,toTechnicalPackage,downloadBytes,zipFiles,type ShapeTarget} from './shapefileExport';
 import { AdvancedTerrainModal, reversePolygonRing, featuresToDxf, type AdvancedToolKind } from './advancedTerrainTools';
 import {resolveUndoRedoAction} from '../../lib/undoRedoShortcuts';
+import {safeJsonParse, safeFilterFeatures} from '../../lib/safeUtils';
+import {isEditableFeatureHitTarget} from './mapInteraction';
+import { MapPrintBoard } from './MapPrintBoard';
 type Tool = 'pan'|'point'|'line'|'polygon'|'rectangle'|'circle'|'arc'|'measure';
-type Basemap='default'|'satellite'|'clarity'|'cloudless'|'hybrid'|'streets'|'topo'|'relief';
+type PolygonContextView='main'|'actions'|'appearance'|'operations'|'file';
+type Basemap='default'|'satellite'|'clarity'|'cloudless'|'hybrid'|'streets'|'topo'|'relief'|'3d';
 type MapFeature=Feature<Geometry,GeoJsonProperties>;
 const mapToolLabels:Record<Tool,string>={pan:'Mapa',point:'Pontos',line:'Linha',polygon:'Polígono',rectangle:'Retângulo',circle:'Círculo',arc:'Arco',measure:'Medição'};
 const osm='https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
 const satellite='https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 const claritySatellite='https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-const basemapOptions:[Basemap,string][]=[['default','Mapa padrão'],['satellite','Satélite'],['clarity','Satélite Clarity'],['hybrid','Satélite + vias'],['streets','Ruas'],['topo','Topográfico'],['relief','Relevo']];
+const basemapOptions:[Basemap,string][]=[['default','Mapa padrão'],['satellite','Satélite'],['clarity','Satélite Clarity'],['hybrid','Satélite + vias'],['streets','Ruas'],['topo','Topográfico'],['relief','Relevo'],...(MAP_GLOBE_3D_ENABLED?[['3d','Mapa 3D'] as [Basemap,string]]:[])];
 const lotColors=['#2075db','#15a876','#a855f7','#ef8b25','#d84588','#17a9bf','#83a530','#c15e3c'];
 const pointStyle={color:'#0d63c7',fillColor:'#16a34a',fillOpacity:.95,weight:2,radius:7};
 // O alfinete é um ícone vetorial, ancorado na ponta da agulha (coordenada real).
@@ -59,7 +72,7 @@ const pinIcon=(isMonument:boolean)=>L.divIcon({
  html:`<svg viewBox="0 0 28 42" width="28" height="42" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><ellipse cx="14" cy="39" rx="5" ry="2" fill="#102d4b" fill-opacity=".23"/><path d="M12.6 24H15.4L14 39Z" fill="#788899" stroke="#536477" stroke-width=".7"/><path d="M9 10L19 10 18 22 10 22Z" fill="${isMonument?'#f24c5b':'#f3a018'}" stroke="${isMonument?'#aa2b38':'#ba6c03'}" stroke-width="1.1"/><rect x="5.5" y="6.5" width="17" height="6" rx="3" fill="${isMonument?'#fa6573':'#ffbd41'}" stroke="${isMonument?'#ac3546':'#b87907'}" stroke-width="1"/><ellipse cx="14" cy="6.5" rx="8.5" ry="3.2" fill="${isMonument?'#ff8992':'#ffcd63'}"/><path d="M11 12V20" stroke="white" stroke-opacity=".42" stroke-width="2" stroke-linecap="round"/></svg>`
 });
 const regularPointPin=pinIcon(false), monumentPointPin=pinIcon(true);
-function readJson<T>(key:string, fallback:T):T{try{const raw=localStorage.getItem(key);return raw?JSON.parse(raw) as T:fallback;}catch{return fallback;}}
+function readJson<T>(key:string, fallback:T):T{return safeJsonParse(key, fallback);}
 function round(value:number,digits=6){return value.toFixed(digits);}
 function validFeature(value:unknown):value is MapFeature{return !!value&&typeof value==='object'&&'geometry' in value&&!!value.geometry&&typeof value.geometry==='object'&&'type' in value.geometry&&'coordinates' in value.geometry&&Array.isArray(value.geometry.coordinates);}
 function validCollection(value:unknown):MapFeature[]{
@@ -83,7 +96,7 @@ export function OperationalMap(){
  if(!placeRef.current){
   const fromState=location.state as Municipality|null;
   if(fromState&&Array.isArray(fromState.center)&&fromState.uf)placeRef.current=fromState;
-  else try{const saved=JSON.parse(sessionStorage.getItem('surveyor-map-place-v1')||'null') as Municipality|null;if(saved?.uf&&Array.isArray(saved.center))placeRef.current=saved;}catch{/* fallback abaixo */}
+  else try{const saved=safeJsonParse<Municipality|null>('surveyor-map-place-v1', null);if(saved?.uf&&Array.isArray(saved.center))placeRef.current=saved;}catch{/* fallback abaixo */}
   if(!placeRef.current){const q=new URLSearchParams(location.search);const lat=Number(q.get('lat')),lng=Number(q.get('lng'));if(q.has('lat')&&q.has('lng')&&Math.abs(lat)<=90&&Math.abs(lng)<=180&&q.get('uf'))placeRef.current={id:q.get('cityId')||'',uf:q.get('uf')||'',name:q.get('city')||'Localização compartilhada',stateName:'',center:[lat,lng]};}
  }
  const place=placeRef.current;
@@ -91,14 +104,13 @@ export function OperationalMap(){
  const requestedFeatureId=params.get('feature')||'';
  const requestedFeatureEdit=params.get('edit')==='1';
  const requestedProjectPanel=params.get('openProject')==='1';
+ const requestedTerrainPanel=params.get('terrain-recognition')==='1';
  const accountId=String(session?.user?.id||'visitante');
  const draftKeys=mapDraftKeys(accountId,projectId||place?.id||'workspace');
  const storageKey=draftKeys.draft;
  const versionsKey=draftKeys.versions;
  const projectMetaKey=draftKeys.metadata;
- const syncKey=draftKeys.sync;
- const [features,setFeatures]=useState<MapFeature[]>(()=>readJson(storageKey,[]).filter(validFeature));
- const [loadedScope,setLoadedScope]=useState(storageKey);
+ const [features,setFeatures]=useState<MapFeature[]>([]);
  const historyChanges=useRef<MapFeature[][]>([]),redoChanges=useRef<MapFeature[][]>([]);
  const previousFeatures=useRef<MapFeature[]>(features),skipHistory=useRef(false);
  const [historyCount,setHistoryCount]=useState({undo:0,redo:0});
@@ -128,6 +140,7 @@ export function OperationalMap(){
  const [analysisOpen,setAnalysisOpen]=useState(false);
  const [terrainModal,setTerrainModal]=useState<AdvancedToolKind|null>(null);
  const [contextAt,setContextAt]=useState<{x:number;y:number;id:string;lat:number;lng:number}|null>(null);
+ const [contextMenuView,setContextMenuView]=useState<PolygonContextView>('main');
  const [renameDraft,setRenameDraft]=useState<{id:string;name:string}|null>(null);
  const [mapContext,setMapContext]=useState<{x:number;y:number;lat:number;lng:number}|null>(null);
  const officialMarkerRef=useRef<L.Marker|null>(null);
@@ -152,6 +165,7 @@ export function OperationalMap(){
  const [projectData,setProjectData]=useState<MapProjectData>(()=>readJson(projectMetaKey,baseProject(place?.name||'',place?.uf||'BA')));
  const [officialLayers,setOfficialLayers]=useState<ActiveLayer[]>([]);
  const [selectedFeature,setSelectedFeature]=useState<string|null>(null);
+ const [printFeature,setPrintFeature]=useState<MapFeature|null>(null);
  const [detailsFeatureId,setDetailsFeatureId]=useState<string|null>(null);
  const appliedFocusRequest=useRef('');
  const appliedProjectPanelRequest=useRef('');
@@ -168,13 +182,16 @@ export function OperationalMap(){
  const vertexMenuElement=useRef<HTMLDivElement|null>(null);
  const [snapEnabled,setSnapEnabled]=useState(()=>{try{return localStorage.getItem('surveyor-live-snap-enabled-v1')==='1';}catch{return false;}});
  const snapEnabledRef=useRef(snapEnabled);snapEnabledRef.current=snapEnabled;
+ /** Centraliza a invalidação de officialInfo para evitar divergência entre callbacks. */
+ const invalidateOfficialInfo=useCallback(()=>{officialQuerySequence.current++;setOfficialInfo(null);},[]);
  const [legacyDraftAvailable,setLegacyDraftAvailable]=useState(()=>{try{return Boolean(localStorage.getItem(draftKeys.legacyDraft));}catch{return false;}});
  const [pointDialog,setPointDialog]=useState(false);
  const [pointBatchMenu,setPointBatchMenu]=useState(false);
  const [cloudPending,setCloudPending]=useState(false);
  const [remoteReady,setRemoteReady]=useState(!projectId);
+ const [projectLoadFailed,setProjectLoadFailed]=useState(false);
+ const [projectLoadAttempt,setProjectLoadAttempt]=useState(0);
  const [cloudSaved,setCloudSaved]=useState(false);
- const localDraftPersistenceAvailable=useRef(true);
  const [saveError,setSaveError]=useState('');
  const remoteRevision=useRef('');
  const loadedProjectRef=useRef<string|null>(null);
@@ -192,6 +209,7 @@ export function OperationalMap(){
  const miniMarkerRef=useRef<L.CircleMarker|null>(null);
  const container=useRef<HTMLDivElement|null>(null);
  const mapRef=useRef<L.Map|null>(null);
+ const globeControllerRef=useRef<Globe3DController|null>(null);
  const drawingsRef=useRef<L.GeoJSON|null>(null);
  const provisionalRef=useRef<L.LayerGroup|null>(null);
  const previewRef=useRef<{group:L.LayerGroup;line:L.Polyline;area:L.Polygon;circle:L.Circle;point:L.CircleMarker;closeHalo:L.CircleMarker;measureTip:L.Tooltip}|null>(null);
@@ -199,36 +217,20 @@ export function OperationalMap(){
  const refreshPreviewRef=useRef<(pointer:L.LatLng|null)=>void>(()=>{});
  const baseLayers=useRef<Record<Basemap,L.TileLayer>|null>(null);
  const referenceOverlay=useRef<L.TileLayer|null>(null);
- const [versions,setVersions]=useState<Array<{date:string;features:MapFeature[]}>>(()=>readJson(versionsKey,[]));
+ const [versions,setVersions]=useState<Array<{date:string;features:MapFeature[]}>>([]);
  const latestMapState=useRef({lat:place?.center?.[0]??-12.99,lng:place?.center?.[1]??-39.6,zoom:13});
+ // Cópias do editor valem apenas durante esta sessão; ao sair, projetos salvos
+ // continuam na nuvem e alterações não salvas não reaparecem na próxima entrada.
+ useEffect(()=>()=>{void clearMapDraftSnapshot(localStorage,draftKeys);},[storageKey,versionsKey,projectMetaKey,projectId,accountId]);
  // Troca de conta/workspace nunca pode reaproveitar o estado carregado pelo React.
  useEffect(()=>{
-  let cancelled=false;
   setLegacyDraftAvailable(Boolean(localStorage.getItem(draftKeys.legacyDraft)));
-  setVersions(readJson(versionsKey,[]));
-  if(projectId){setCloudSaved(false);setRemoteReady(false);setLoadedScope(storageKey);return()=>{cancelled=true;};} // projetos existentes são carregados e validados pela API
-  setLoadedScope('');
-  const own=readJson<MapFeature[]>(storageKey,[]).filter(validFeature);
+  if(projectId){setCloudSaved(false);setRemoteReady(false);setStatus('Carregando projeto da nuvem…');return;} // projetos existentes são carregados e validados pela API
+  const own:MapFeature[]=[];
   skipHistory.current=true;featureRef.current=own;setFeatures(own);
-  setProjectData(readJson(projectMetaKey,baseProject(place?.name||'',place?.uf||'BA')));
+  setProjectData(baseProject(place?.name||'',place?.uf||'BA'));
   historyChanges.current=[];redoChanges.current=[];setHistoryCount({undo:0,redo:0});
   setCloudSaved(false);
-  void Promise.all([
-   readOfflineDraft<MapFeature[]>(storageKey),
-   readOfflineDraft<MapProjectData>(projectMetaKey),
-   readOfflineDraft<Array<{date:string;features:MapFeature[]}>>(versionsKey)
-  ]).then(([indexedFeatures,indexedProject,indexedVersions])=>{
-   if(cancelled)return;
-   let hasLocalFeatures=false,hasLocalProject=false;
-   try{hasLocalFeatures=localStorage.getItem(storageKey)!==null;hasLocalProject=localStorage.getItem(projectMetaKey)!==null;}catch{/* IndexedDB permanece como recuperação */}
-   const recovered=hasLocalFeatures?own:(Array.isArray(indexedFeatures)?indexedFeatures.filter(validFeature):own);
-   const recoveredProject=hasLocalProject?readJson(projectMetaKey,baseProject(place?.name||'',place?.uf||'BA')):indexedProject||baseProject(place?.name||'',place?.uf||'BA');
-   if(!hasLocalFeatures){skipHistory.current=true;featureRef.current=recovered;setFeatures(recovered);}
-   if(!hasLocalProject)setProjectData(recoveredProject);
-   if(!readJson(versionsKey,null)&&Array.isArray(indexedVersions))setVersions(indexedVersions);
-   setLoadedScope(storageKey);
-  }).catch(()=>{if(!cancelled)setLoadedScope(storageKey);});
-  return()=>{cancelled=true;};
  },[storageKey,versionsKey,projectMetaKey,projectId]);
   const recoverLegacyDraft=async()=>{
   const legacy=readJson<MapFeature[]>(draftKeys.legacyDraft,[]).filter(validFeature);
@@ -254,17 +256,22 @@ export function OperationalMap(){
   });
  };
   const changeTool=useCallback(async(next:Tool,discardDraft=false):Promise<boolean>=>{
+   if(projectId&&!remoteReady){notify('Aguarde o carregamento do projeto antes de iniciar uma ferramenta.');return false;}
    const pendingVertices=draftRef.current.length;
    if(pendingVertices&&!discardDraft&&!await requestConfirmation({title:'Descartar desenho em andamento?',message:`O desenho em andamento com ${pendingVertices} ${pendingVertices===1?'vértice':'vértices'} será descartado ao trocar de ferramenta.`,confirmLabel:'Descartar desenho',destructive:true}))return false;
-  if(next!=='pan'){officialQuerySequence.current++;setOfficialInfo(null);setInfoExpanded(false);}
+  // Polígonos já são editados no MapLibre; ferramentas ainda não portadas
+  // continuam usando o fluxo Leaflet e retornam ao mapa 2D.
+  const returningFromGlobe=next!=='pan'&&next!=='polygon'&&mapMode==='3d';
+  if(returningFromGlobe)setMapMode('satellite');
+  if(next!=='pan'){invalidateOfficialInfo();setInfoExpanded(false);}
   setVertexRemovalMode(false);setVertexMenu(null);
   if(glebaDrawingRef.current&&next!==glebaDrawingRef.current)glebaDrawingRef.current=null;
   toolRef.current=next;setTool(next);setActiveLegacy(next==='point'?'point':next);draftRef.current=[];setDraft([]);setMapContext(null);
   lastPointerRef.current=null;
   previewRef.current?.group.clearLayers();
-   setStatus(pendingVertices?'Desenho em andamento cancelado.':next==='pan'?'Navegue pelo mapa livremente.':next==='point'?'Clique no mapa para marcar pontos.':`Mova o mouse para pré-visualizar. Clique para fixar vértices.`);
+   setStatus(returningFromGlobe?'Mapa 2D ativado para usar a ferramenta. Clique para desenhar.':pendingVertices?'Desenho em andamento cancelado.':next==='pan'?'Navegue pelo mapa livremente.':next==='point'?'Clique no mapa para marcar pontos.':`Mova o mouse para pré-visualizar. Clique para fixar vértices.`);
    return true;
- },[]);
+ },[mapMode,projectId,remoteReady,notify]);
  const showVertexAppearance=(id:string,index:number,event:L.LeafletMouseEvent)=>{
   L.DomEvent.stop(event.originalEvent);
   const rect=container.current?.getBoundingClientRect();if(!rect)return;
@@ -322,7 +329,7 @@ export function OperationalMap(){
   }
  };
 
- const addFeature=useCallback((value:MapFeature)=>{officialQuerySequence.current++;setOfficialInfo(null);setInfoExpanded(false);setFeatures(current=>{const polygonCount=current.filter(f=>f.geometry.type==='Polygon'||f.geometry.type==='MultiPolygon').length;const styled=(value.geometry.type==='Polygon'||value.geometry.type==='MultiPolygon')?{...value,properties:{...value.properties,fillColor:value.properties?.fillColor||lotColors[polygonCount%lotColors.length],strokeColor:value.properties?.strokeColor||lotColors[polygonCount%lotColors.length],fillOpacity:value.properties?.fillOpacity??.26}}:value;const result=[...current,styled];featureRef.current=result;return result;});},[]);
+ const addFeature=useCallback((value:MapFeature)=>{invalidateOfficialInfo();setInfoExpanded(false);setFeatures(current=>{const polygonCount=current.filter(f=>f.geometry.type==='Polygon'||f.geometry.type==='MultiPolygon').length;const styled=(value.geometry.type==='Polygon'||value.geometry.type==='MultiPolygon')?{...value,properties:{...value.properties,fillColor:value.properties?.fillColor||lotColors[polygonCount%lotColors.length],strokeColor:value.properties?.strokeColor||lotColors[polygonCount%lotColors.length],fillOpacity:value.properties?.fillOpacity??.26}}:value;const result=[...current,styled];featureRef.current=result;return result;});},[]);
  const endDrawing=useCallback(()=>{
   const points=draftRef.current;const kind=toolRef.current;
   if(!['line','polygon','rectangle','circle','arc','measure'].includes(kind))return;
@@ -460,6 +467,15 @@ export function OperationalMap(){
   setStatus('Rascunho salvo neste dispositivo.');if(!quiet)notify('Rascunho salvo neste dispositivo.');
   return true;
  };
+  const fitFeaturesInActiveMap=(items:MapFeature[],padding=70,maxZoom=17)=>{
+   if(!items.length)return;
+   const bounds=L.geoJSON({type:'FeatureCollection',features:items} as FeatureCollection).getBounds();
+   if(!bounds.isValid())return;
+   if(mapMode==='3d'){
+    const globeBounds:GlobeBounds=[[bounds.getWest(),bounds.getSouth()],[bounds.getEast(),bounds.getNorth()]];
+    globeControllerRef.current?.fitBounds(globeBounds,{padding,maxZoom});
+   }else mapRef.current?.fitBounds(bounds,{padding:[padding,padding],maxZoom});
+  };
   const makePolygonFromPoints=async(batchId:string)=>{
   const batch=importedPointBatches(featureRef.current).find(group=>group.id===batchId);
   setPointBatchMenu(false);
@@ -473,7 +489,7 @@ export function OperationalMap(){
    const selectedIds=new Set(batch.points.map(p=>String(p.id)));
    setFeatures(previous=>{const next=[created,...previous.map(p=>selectedIds.has(String(p.id))?{...p,properties:{...p.properties,pointPolygonId:polygonId}}:p)];featureRef.current=next;return next;});
     setSelectedFeature(polygonId);setEditingFeature(null);setPointDialog(false);setPanel('layers');
-   const bounds=L.geoJSON(created).getBounds();if(bounds.isValid())mapRef.current?.fitBounds(bounds,{padding:[75,75],maxZoom:18});
+   fitFeaturesInActiveMap([created],75,18);
    const duplicateMessage=skippedDuplicates>0?` ${skippedDuplicates} ${skippedDuplicates===1?'coordenada repetida foi ignorada':'coordenadas repetidas foram ignoradas'} no contorno, sem excluir os registros originais.`:'';
    notify(`Polígono gerado com ${uniqueVertices} vértices.${duplicateMessage} Alfinetes ocultados; pontos originais preservados.`);
    setStatus(`Polígono criado com ${uniqueVertices} coordenadas únicas na ordem do arquivo.${duplicateMessage} Salve o projeto para conservá-lo.`);
@@ -486,11 +502,12 @@ export function OperationalMap(){
    const next=list.map(item=>{const pt=feature('Point',[[item.lat,item.lon]]);pt.properties={...pt.properties,name:item.name,source:'importação de coordenadas',pointOrigin:'importado',pointBatchId:batchId,pointBatchName:file.name,pointClass:classification,hasMonument:classification==='P+MARCO'};return pt;});
      if(!await changeTool('pan'))return;
    setFeatures(prev=>{const joined=[...prev,...next];featureRef.current=joined;return joined;});
-   if(next.length){const b=L.latLngBounds(list.map(x=>[x.lat,x.lon] as [number,number]));if(b.isValid())mapRef.current?.fitBounds(b,{padding:[45,45],maxZoom:17});}
+   if(next.length)fitFeaturesInActiveMap(next,45,17);
    notify(`${next.length} pontos importados.${next.length>=4?' Clique em Gerar polígono para unir os pontos na ordem do arquivo.':''} Salve o projeto para conservar os dados.`);
    }catch(e){throw new Error(e instanceof Error?e.message:'Erro ao importar os pontos.');}
  };
  const importFileFromDialog=async(file:File)=>{
+   if(projectId&&!remoteReady)throw new Error('Aguarde o carregamento do projeto antes de importar arquivos.');
    if(file.size>12*1024*1024)throw new Error('O arquivo deve ter até 12 MB.');
   try{const ext=file.name.toLowerCase();let incoming:MapFeature[]=[];
    if(ext.endsWith('.zip')){
@@ -501,7 +518,7 @@ export function OperationalMap(){
     const points=await importPointFile(file);
     incoming=points.map(p=>({type:'Feature' as const,id:crypto.randomUUID(),geometry:{type:'Point' as const,coordinates:[p.lon,p.lat]},properties:{name:p.name,source:'planilha de coordenadas WGS84'}}));
    }else{
-    const text=await file.text();incoming=ext.endsWith('.kml')?kmlFeatures(text):validCollection(JSON.parse(text));
+    const text=await file.text();incoming=ext.endsWith('.kml')?kmlFeatures(text):safeFilterFeatures(JSON.parse(text));
    }
    const batchId=crypto.randomUUID();
    const previousPolygons=featureRef.current.filter(f=>f.geometry.type==='Polygon'||f.geometry.type==='MultiPolygon').length;
@@ -514,7 +531,7 @@ export function OperationalMap(){
     if(!imported.length)throw new Error('O arquivo não contém feições GeoJSON válidas.');
     if(!await requestConfirmation({title:'Confirmar importação?',message:`Prévia da importação: ${imported.length} feição(ões) de ${file.name}.\nTipos: ${[...new Set(imported.map(f=>f.geometry.type))].join(', ')}.\n\nCoordenadas devem estar em WGS84 (longitude/latitude em graus decimais).\n\nAdicionar ao projeto?`,confirmLabel:'Adicionar ao projeto'}))return;
    setFeatures(current=>{const next=[...current,...imported];featureRef.current=next;return next;});
-   const bounds=L.geoJSON({type:'FeatureCollection',features:imported} as FeatureCollection).getBounds();if(bounds.isValid())mapRef.current?.fitBounds(bounds,{padding:[70,70],maxZoom:17});
+   fitFeaturesInActiveMap(imported,70,17);
    notify(`${imported.length} feições importadas. Confira o CRS e as coordenadas antes de usar tecnicamente.`);
    setModal(null);
    }catch(error){throw new Error(error instanceof Error?error.message:'Formato inválido. Revise GeoJSON, KML, CSV, TXT ou XLSX com latitude/longitude WGS84.');}
@@ -535,6 +552,7 @@ export function OperationalMap(){
  const validate=()=>{if(!ensureCompletedDrawing('validar o projeto'))return;setPendingExport(null);setExportReviewIssues([]);setModal('verify');};
  const saveProject=async()=>{
   setSaveError('');
+  if(projectId&&!remoteReady){setSaveError('Aguarde o carregamento do projeto da nuvem antes de salvar.');return;}
   if(draftRef.current.length){setSaveError(`Finalize ou cancele o desenho em andamento (${draftRef.current.length} ${draftRef.current.length===1?'vértice':'vértices'}) antes de salvar o projeto.`);return;}
   if(!projectData.name.trim()){setSaveError('Informe o nome do projeto.');return;}
   if(!await save(true)){setSaveError('Não foi possível preservar o rascunho local. Exporte o GeoJSON.');return;}
@@ -739,14 +757,14 @@ export function OperationalMap(){
    const response=await fetch(endpoint,{signal:AbortSignal.timeout(14000)});
    if(!response.ok)throw new Error(`Serviço vetorial indisponível (HTTP ${response.status}).`);
    const raw=await response.text();if(!raw.trim().startsWith('{'))throw new Error('O serviço não retornou GeoJSON.');
-   const received=validCollection(JSON.parse(raw));
+   const received=safeFilterFeatures(JSON.parse(raw));
    // A busca por BBOX não identifica o imóvel sozinha: a geometria deve conter o clique.
    const contains=(ring:number[][])=>{
     let inside=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){
      const a=ring[i],b=ring[j];if(((a[1]>lat)!==(b[1]>lat)) && lng<(b[0]-a[0])*(lat-a[1])/(b[1]-a[1])+a[0])inside=!inside;
     }return inside;
    };
-   const selected=received.find(f=>{const g=f.geometry;const polys=g.type==='Polygon'?[g.coordinates]:g.type==='MultiPolygon'?g.coordinates:[];return polys.some(rings=>rings.length&&contains(rings[0])&&!rings.slice(1).some(contains));});
+   const selected=received.find(f=>{const g=f.geometry;const polys=g.type==='Polygon'?[g.coordinates]:g.type==='MultiPolygon'?g.coordinates:[];return polys.some((rings: number[][][])=>rings.length&&contains(rings[0])&&!rings.slice(1).some(contains));});
    if(!selected)throw new Error('O serviço não forneceu um polígono vetorial compatível nesse ponto. Nenhum perímetro foi inventado.');
    const selectedFeature=[selected];
    const info=JSON.stringify({source:layer.source,layer:layer.layers,consulta:{latitude:lat,longitude:lng},properties:selected.properties},null,2);
@@ -764,19 +782,19 @@ export function OperationalMap(){
   }catch(error){notify(error instanceof Error?error.message:'Não foi possível obter geometria vetorial deste imóvel.');}
  };
  const onOfficialAdd=(uf:string,selected:OfficialLayer[])=>{
-  officialQuerySequence.current++;setOfficialInfo(null);setLayerUF(uf);setOfficialLayers(prev=>[...prev.map(x=>({...x,visible:false})),...selected.filter(x=>!prev.some(y=>x.id===y.id)).map((x,i)=>({...x,visible:i===selected.length-1,opacity:100,state:'carregando' as const}))].map(x=>selected.some(y=>y.id===x.id)?{...x,visible:x.id===selected.at(-1)?.id}:x));
+  invalidateOfficialInfo();setLayerUF(uf);setOfficialLayers(prev=>[...prev.map(x=>({...x,visible:false})),...selected.filter(x=>!prev.some(y=>x.id===y.id)).map((x,i)=>({...x,visible:i===selected.length-1,opacity:100,state:'carregando' as const}))].map(x=>selected.some(y=>y.id===x.id)?{...x,visible:x.id===selected.at(-1)?.id}:x));
   setPanel('layers');setStatus(`${selected.length} camada(s) adicionada(s). Carregando serviço Cloudflare.`);
  };
- const toggleLayer=(id:string)=>{officialQuerySequence.current++;setOfficialInfo(null);setOfficialLayers(a=>a.map(x=>x.id===id?{...x,visible:!x.visible}:x));};
- const toggleRecommendedLayer=(layer:OfficialLayer)=>{
-  officialQuerySequence.current++;setOfficialInfo(null);setLayerUF(layer.uf||place?.uf||projectData.uf);
+ const toggleLayer=(id:string)=>{invalidateOfficialInfo();setOfficialLayers(a=>a.map(x=>x.id===id?{...x,visible:!x.visible}:x));};
+ const toggleRecommendedLayer=useCallback((layer:OfficialLayer)=>{
+  invalidateOfficialInfo();setLayerUF(layer.uf||place?.uf||projectData.uf);
   setOfficialLayers(current=>{
    const existing=current.find(item=>item.id===layer.id);
    if(existing?.visible)return current.filter(item=>item.id!==layer.id);
    return existing?current.map(item=>item.id===layer.id?{...item,visible:true}:item):[...current,{...layer,visible:true,opacity:100,state:'carregando'}];
   });
- };
- const removeLayer=(id:string)=>{officialQuerySequence.current++;setOfficialInfo(null);setOfficialLayers(a=>a.filter(x=>x.id!==id));};
+ },[invalidateOfficialInfo,place?.uf,projectData.uf]);
+ const removeLayer=(id:string)=>{invalidateOfficialInfo();setOfficialLayers(a=>a.filter(x=>x.id!==id));};
  const opacityLayer=(id:string,n:number)=>setOfficialLayers(a=>a.map(x=>x.id===id?{...x,opacity:n}:x));
  const refreshOfficialLayer=(id:string)=>{const tile=appliedRefs.current.get(id);if(!tile){notify('A camada ainda não está pronta para atualização.');return;}setOfficialLayers(current=>current.map(layer=>layer.id===id?{...layer,state:'carregando'}:layer));tile.redraw();notify('Solicitação de atualização enviada ao serviço oficial.');};
  const validateIssues=(scope:MapFeature[]=features):Issue[]=>[
@@ -817,7 +835,7 @@ export function OperationalMap(){
     const urlCenter=Number.isFinite(linkLat)&&Number.isFinite(linkLng)&&params.has('lat')&&params.has('lng')&&Math.abs(linkLat)<=90&&Math.abs(linkLng)<=180;
     const selectedCenter=place?.center;
     let savedView: {lat:number;lng:number;zoom:number}|null=null;
-    try{const s=JSON.parse(sessionStorage.getItem('surveyor-map-last-view-v1')||'null');if(s&&Number.isFinite(s.lat)&&Number.isFinite(s.lng)&&Number.isFinite(s.zoom)&&Math.abs(s.lat)<=90&&Math.abs(s.lng)<=180)savedView=s;}catch{/* primeira visita */}
+    try{const s=safeJsonParse<{lat:number;lng:number;zoom:number} | null>('surveyor-map-last-view-v1', null);if(s&&Number.isFinite(s.lat)&&Number.isFinite(s.lng)&&Number.isFinite(s.zoom)&&Math.abs(s.lat)<=90&&Math.abs(s.lng)<=180)savedView=s;}catch{/* primeira visita */}
     const center:L.LatLngExpression=urlCenter?[linkLat,linkLng]:
       (savedView?[savedView.lat,savedView.lng]:(selectedCenter&&selectedCenter.length===2&&selectedCenter.every(Number.isFinite)?selectedCenter:[-12.99,-39.6]));
     const initialZoom=urlCenter&&Number.isFinite(linkZoom)?Math.min(20,Math.max(3,linkZoom)):savedView?Math.min(20,Math.max(3,savedView.zoom)):13;
@@ -829,17 +847,21 @@ export function OperationalMap(){
     const sat=L.tileLayer(satellite,{maxZoom:20,maxNativeZoom:19,attribution:'Imagens © Esri e parceiros'});
     const claritySat=L.tileLayer(claritySatellite,{maxZoom:20,maxNativeZoom:20,attribution:'Fonte: Esri, Vantor, Earthstar Geographics, IGN e GIS User Community'});
     const tiles=(service:string)=>L.tileLayer(`https://server.arcgisonline.com/ArcGIS/rest/services/${service}/MapServer/tile/{z}/{y}/{x}`,{maxZoom:20,maxNativeZoom:17,attribution:'© Esri'});
-    baseLayers.current={default:vector,satellite:sat,clarity:claritySat,cloudless:sat,hybrid:sat,streets:tiles('World_Street_Map'),topo:tiles('World_Topo_Map'),relief:tiles('World_Shaded_Relief')};
+    baseLayers.current={default:vector,satellite:sat,clarity:claritySat,cloudless:sat,hybrid:sat,streets:tiles('World_Street_Map'),topo:tiles('World_Topo_Map'),relief:tiles('World_Shaded_Relief'),'3d':sat};
     referenceOverlay.current=tiles('Reference/World_Boundaries_and_Places');
-    baseLayers.current[mapMode].addTo(map);if(mapMode==='hybrid')referenceOverlay.current.addTo(map);
+    const initialLayer = mapMode === '3d' ? sat : baseLayers.current[mapMode];
+    initialLayer.addTo(map);if(mapMode==='hybrid')referenceOverlay.current.addTo(map);
     L.control.scale({imperial:false,metric:true,position:'bottomright'}).addTo(map);
     const drawingPane=map.createPane('surveyor-editable-drawings');const rotatingOverlay=map.getPane('overlayPane');if(rotatingOverlay)rotatingOverlay.appendChild(drawingPane);drawingPane.style.zIndex='450';drawingPane.style.pointerEvents='auto';
-    const rendered=L.geoJSON(undefined,{pane:'surveyor-editable-drawings',interactive:true,bubblingMouseEvents:false,pointToLayer:(f,latlng)=>L.marker(latlng,{icon:f.properties?.hasMonument?monumentPointPin:regularPointPin,title:String(f.properties?.name||'Ponto marcado'),riseOnHover:true,bubblingMouseEvents:false}),style:(f)=>{const color=String(f?.properties?.strokeColor||f?.properties?.lotColor||'#e9a405');return {className:'surveyor-editable-feature-hit-target',color,weight:Number(f?.properties?.lineWeight??3),fill:true,fillColor:String(f?.properties?.fillColor||f?.properties?.lotColor||color),fillOpacity:Number(f?.properties?.fillOpacity??.20)};},onEachFeature:(f,layer)=>{layer.on('click',(event:L.LeafletMouseEvent)=>{L.DomEvent.stop(event.originalEvent);if(toolRef.current!=='pan'){map.fire('click',event);return;}officialQuerySequence.current++;setOfficialInfo(null);setInfoExpanded(false);setSelectedFeature(String(f.id));setDetailsFeatureId(String(f.id));setEditingFeature(null);setContextAt(null);setMapContext(null);setPanel('layers');});
+    const rendered=L.geoJSON(undefined,{pane:'surveyor-editable-drawings',interactive:true,bubblingMouseEvents:false,pointToLayer:(f,latlng)=>L.marker(latlng,{icon:f.properties?.hasMonument?monumentPointPin:regularPointPin,title:String(f.properties?.name||'Ponto marcado'),riseOnHover:true,bubblingMouseEvents:false}),style:(f)=>{const color=String(f?.properties?.strokeColor||f?.properties?.lotColor||'#e9a405');return {className:'surveyor-editable-feature-hit-target',color,weight:Number(f?.properties?.lineWeight??3),fill:true,fillColor:String(f?.properties?.fillColor||f?.properties?.lotColor||color),fillOpacity:Number(f?.properties?.fillOpacity??.20)};},onEachFeature:(f,layer)=>{layer.on('click',(event:L.LeafletMouseEvent)=>{L.DomEvent.stop(event.originalEvent);if(toolRef.current!=='pan'){map.fire('click',event);return;}
+        // Forçar limpeza de estados anteriores para permitir seleção fluida
+        setInfoExpanded(false);setSelectedFeature(String(f.id));setDetailsFeatureId(String(f.id));setEditingFeature(null);setContextAt(null);setMapContext(null);setPanel('layers');invalidateOfficialInfo();
+      });
       layer.on('contextmenu',(event:L.LeafletMouseEvent)=>{
        L.DomEvent.stop(event.originalEvent);const rect=element.getBoundingClientRect();const x=event.originalEvent.clientX-rect.left,y=event.originalEvent.clientY-rect.top;
        if(toolRef.current!=='pan'){setContextAt(null);setMapContext({x:Math.max(8,Math.min(x,rect.width-236)),y:Math.max(75,Math.min(y,rect.height-235)),lat:event.latlng.lat,lng:event.latlng.lng});return;}
        if(f.geometry.type!=='Polygon')return;
-       officialQuerySequence.current++;setOfficialInfo(null);setInfoExpanded(false);setMapContext(null);setSelectedFeature(String(f.id));setDetailsFeatureId(String(f.id));setEditingFeature(null);setPanel('layers');setContextAt({x:Math.max(12,Math.min(x,rect.width-220)),y:Math.max(76,Math.min(y,rect.height-290)),id:String(f.id),lat:event.latlng.lat,lng:event.latlng.lng});
+       invalidateOfficialInfo();setInfoExpanded(false);setMapContext(null);setSelectedFeature(String(f.id));setDetailsFeatureId(String(f.id));setEditingFeature(null);setPanel('layers');setContextMenuView('main');setContextAt({x:Math.max(12,Math.min(x,rect.width-220)),y:Math.max(76,Math.min(y,rect.height-290)),id:String(f.id),lat:event.latlng.lat,lng:event.latlng.lng});
       });}}).addTo(map);
     editMarkersRef.current=L.layerGroup().addTo(map);
     measureRef.current=L.layerGroup().addTo(map);
@@ -857,7 +879,7 @@ export function OperationalMap(){
      measureTip:L.tooltip({permanent:true,interactive:false,direction:'top',className:'surveyor-measure-label'}).setLatLng([0,0]).setContent('0,0 m'),
     };
     // Uma feição local malformada não pode derrubar todo o mapa.
-    featureRef.current.filter(f=>visibleOnMap(f,featureRef.current)).forEach(f=>{try{rendered.addData(f);}catch(err){console.warn('SURVEYOR: feição ignorada',err);}});
+    featureRef.current.filter(f=>visibleOnMap(f,featureRef.current)).forEach(f=>{try{rendered.addData(f);}catch(err){/* erro silencioso para evitar vazamento de dados */}});
     draftRef.current.forEach(p=>L.circleMarker(p,{...pointStyle,radius:4,fillColor:'#fff'}).addTo(provisionalRef.current!));
     if(draftRef.current.length>1)L.polyline(draftRef.current,{color:'#2160cb',weight:3,dashArray:'7 5'}).addTo(provisionalRef.current);
     map.on('mousemove',(e:L.LeafletMouseEvent)=>{
@@ -866,7 +888,21 @@ export function OperationalMap(){
      refreshPreviewRef.current(e.latlng);
     });
     element.addEventListener('mouseleave',handleMapLeave);
+    // Adicionar listener para a tecla Escape para fechar painéis e contextos
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextAt(null);
+        setMapContext(null);
+        setInfoExpanded(false);
+        setVertexMenu(null);
+        setEditingFeature(null);
+        setPanel(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
     map.on('moveend zoomend',()=>{const c=map.getCenter();const z=map.getZoom();setZoom(z);latestMapState.current={lat:c.lat,lng:c.lng,zoom:z};sessionStorage.setItem('surveyor-map-last-view-v1',JSON.stringify(latestMapState.current));});
+    // Armazenar referência para limpeza no cleanup
+    (mapRef.current as any)._handleKeyDown = handleKeyDown;
     map.on('contextmenu',(e:L.LeafletMouseEvent)=>{
      L.DomEvent.preventDefault(e.originalEvent);
      const p=e.containerPoint;setContextAt(null);
@@ -881,7 +917,9 @@ export function OperationalMap(){
      setContextAt(null);setMapContext(null);const currentTool=toolRef.current;
      if(currentTool==='pan'){
       const target=e.originalEvent?.target;
-      if(target instanceof Element&&target.closest('.leaflet-surveyor-editable-drawings-pane, .surveyor-editable-feature-hit-target'))return;
+      // A camada vetorial ocupa todo o mapa; ignorar o pane inteiro bloqueava
+      // consultas oficiais em pontos sem uma feição editável por cima.
+      if(target instanceof Element&&isEditableFeatureHitTarget(target))return;
       queryFeatureRef.current(e.latlng);return;
      }
      const snap=snapAt.current(e.latlng);const picked=snap?L.latLng(snap.position[0],snap.position[1]):e.latlng;
@@ -909,7 +947,7 @@ export function OperationalMap(){
     // O contêiner acabou de aparecer: refazer o cálculo do tamanho dos mosaicos.
     requestAnimationFrame(()=>{if(!disposed&&mapRef.current===map)map.invalidateSize({animate:false});});
    }catch(error){
-    console.error('SURVEYOR: falha ao iniciar o mapa operacional',error);
+    /* erro silencioso para evitar vazamento de dados */
     setMapReady(false);setMapError(error instanceof Error?`${error.name}: ${error.message}`:'Erro desconhecido ao iniciar o mapa.');
     if(activeMap){try{activeMap.remove();}catch{/* montagem parcial */}}
     mapRef.current=null;propertySearchHighlightRef.current=null;drawingsRef.current=null;provisionalRef.current=null;baseLayers.current=null;referenceOverlay.current=null;editMarkersRef.current=null;measureRef.current=null;previewRef.current=null;lastPointerRef.current=null;appliedRefs.current.clear();
@@ -918,7 +956,13 @@ export function OperationalMap(){
   return()=>{
    disposed=true;cancelAnimationFrame(frame);
    element.removeEventListener('mouseleave',handleMapLeave);
-   if(activeMap){try{activeMap.remove();}catch(error){console.warn('SURVEYOR: limpeza do mapa',error);}}
+   // Limpar listener da tecla Escape
+ const map = mapRef.current;
+ if (map && (map as any)._escapeHandler) {
+ window.removeEventListener('keydown', (map as any)._escapeHandler);
+ delete (map as any)._escapeHandler;
+ }
+   if(activeMap){try{activeMap.remove();}catch(error){/* erro silencioso */}}
    mapRef.current=null;propertySearchHighlightRef.current=null;drawingsRef.current=null;provisionalRef.current=null;baseLayers.current=null;referenceOverlay.current=null;editMarkersRef.current=null;measureRef.current=null;previewRef.current=null;lastPointerRef.current=null;appliedRefs.current.clear();
   };
  // place e params vêm da navegação; quando muda o destino, reinicializamos o mapa.
@@ -937,23 +981,8 @@ export function OperationalMap(){
  },[officialInfo?.lat,officialInfo?.lng,mapReady]);
  useEffect(()=>{setCloudSaved(false);},[features,projectData]);
  useEffect(()=>{
-  const key=storageKey;
-  if(loadedScope!==storageKey||!remoteReady||(projectId&&(loadedProjectRef.current!==projectId||loadedProjectAccountRef.current!==accountId)))return;
-  let cancelled=false;
-  void writeMapDraftSnapshot(localStorage,key,projectMetaKey,features,projectData).then(persisted=>{
-   if(cancelled)return;
-   if(!persisted){
-    if(localDraftPersistenceAvailable.current)notify('Não foi possível atualizar a cópia local do rascunho. Exporte o GeoJSON antes de sair.');
-    localDraftPersistenceAvailable.current=false;
-    return;
-   }
-   localDraftPersistenceAvailable.current=true;
-  });
-  return()=>{cancelled=true;};
- },[features,projectData,projectId,place?.id,remoteReady,loadedScope,storageKey,projectMetaKey,accountId,notify]);
- useEffect(()=>{
   const group=drawingsRef.current;if(!group)return;
-  group.clearLayers();features.filter(f=>visibleOnMap(f,features)).forEach(f=>{try{group.addData(f);}catch(error){console.warn('SURVEYOR: feição GeoJSON inválida ignorada',error);}});
+  group.clearLayers();features.filter(f=>visibleOnMap(f,features)).forEach(f=>{try{group.addData(f);}catch(error){/* erro silencioso */}});
  },[features]);
  useEffect(()=>{
   const map=mapRef.current, group=provisionalRef.current;if(!map||!group)return;
@@ -1030,12 +1059,17 @@ export function OperationalMap(){
  },[tool,mapReady]);
  useEffect(()=>{
   const map=mapRef.current,bases=baseLayers.current;if(!map||!bases)return;
+  // A vista 3D usa um MapLibre separado. O Leaflet permanece montado para
+  // preservar a edição, mas o React o oculta enquanto o globo estiver ativo.
+  if(mapMode==='3d')return;
+  map.setView([latestMapState.current.lat,latestMapState.current.lng],latestMapState.current.zoom,{animate:false});
   try{
    for(const layer of new Set(Object.values(bases)))if(map.hasLayer(layer))map.removeLayer(layer);
    if(referenceOverlay.current&&map.hasLayer(referenceOverlay.current))map.removeLayer(referenceOverlay.current);
-   bases[mapMode].addTo(map);bases[mapMode].bringToBack();
+   if(bases[mapMode]){bases[mapMode].addTo(map);bases[mapMode].bringToBack();}
    if(mapMode==='hybrid')referenceOverlay.current?.addTo(map);
-  }catch(error){console.error('Falha na base cartográfica',error);setStatus('Falha ao trocar a base.');}
+   requestAnimationFrame(()=>{if(mapRef.current===map)map.invalidateSize({animate:false});});
+  }catch(error){/* erro silencioso */setStatus('Falha ao trocar a base.');}
  },[mapMode,mapReady]);
  // Integração real com o Worker Cloudflare, sem alterar o backend oficial.
  useEffect(()=>{
@@ -1155,69 +1189,59 @@ export function OperationalMap(){
  useEffect(()=>{
   if(!projectId||!session)return;
   let cancelled=false;
-  getProject(session,projectId).then(async result=>{
+  setRemoteReady(false);setProjectLoadFailed(false);setSaveError('');
+  remoteRevision.current='';loadedProjectRef.current=null;loadedProjectAccountRef.current=null;
+  getProject(session,projectId).then(result=>{
    if(cancelled)return;
-   let options:Record<string,unknown>={};
-   try{options=record(record((await getDocumentCustomization(session)).customization).options);}catch{/* projeto segue normalmente sem personalização */}
-   if(cancelled)return;
-   const [indexedLocal,indexedMeta]=await Promise.all([
-    readOfflineDraft<MapFeature[]>(storageKey),
-    readOfflineDraft<MapProjectData>(projectMetaKey)
-   ]);
-   if(cancelled)return;
-   const applyShared=(items:MapFeature[])=>items.map(f=>{
-    if(f.geometry.type!=='Polygon')return f;
-    const count=Math.max(0,f.geometry.coordinates[0].length-1);
-    const shared=readConfrontants(options,projectId,String(f.id));
-    return shared?{...f,properties:mergeConfrontantsIntoProperties(record(f.properties),count,shared)}:f;
-   });
-   const imported=applyShared(restoreMapFeatures(result.features).filter(validFeature));
+   if(!result.project)throw new Error('A API não encontrou este projeto. Atualize a lista de projetos e abra-o novamente.');
+   const remoteProject=result.project;
+   const currentRevision=String(remoteProject.revision||remoteProject.updatedAt||'');
+   if(!currentRevision)throw new Error('A API não informou a revisão deste projeto. Atualize a lista e tente abrir novamente.');
+   const imported=restoreMapFeatures(result.features).filter(validFeature);
    // Nunca substitua um rascunho alterado sem avisar. Se a cópia local já tinha sido
    // sincronizada e a nuvem avançou em outro dispositivo, a nuvem é a fonte atual.
-   let localJson:string|null=null;
-   try{localJson=localStorage.getItem(storageKey);}catch{/* IndexedDB é a cópia de recuperação */}
-   const local=localJson?readJson<MapFeature[]>(storageKey,[]).filter(validFeature):Array.isArray(indexedLocal)?indexedLocal.filter(validFeature):null;
-   const currentRevision=String(result.project?.revision||result.project?.updatedAt||'');
-   const sync=readJson<{fingerprint:string;revision:string}|null>(syncKey,null);
-   const locallyModified=!!local&&(!sync||sync.fingerprint!==mapFingerprint(local));
-   const newerCloud=!!sync&&!!currentRevision&&currentRevision!==sync.revision;
-   // Não preferir um cache antigo sobre uma revisão válida da nuvem.
-   const useLocal=!!local&&locallyModified;
-   const current=useLocal?applyShared(local||[]):imported;
+   const {features:current}=resolveProjectMapLoad(imported);
    skipHistory.current=true;
    setFeatures(current);featureRef.current=current;
    if(current.length){try{const bounds=L.geoJSON({type:'FeatureCollection',features:current} as FeatureCollection).getBounds();if(bounds.isValid())mapRef.current?.fitBounds(bounds,{padding:[55,55],maxZoom:17});}catch{/* dados parciais: manter enquadramento */}}
    remoteRevision.current=currentRevision;
    loadedProjectRef.current=projectId;loadedProjectAccountRef.current=accountId;
-   cloudConflictRef.current=Boolean(useLocal&&newerCloud&&locallyModified);
-   if(useLocal&&newerCloud&&locallyModified)notify('Há alterações no rascunho local e uma versão mais nova na nuvem. Exporte o GeoJSON e revise antes de salvar para não sobrescrever mudanças de outro dispositivo.');
-   if(useLocal&&!sync&&local?.length)notify('Rascunho local anterior recuperado. Confira os dados antes de substituir o projeto na nuvem.');
-   setProjectName(result.project?.propertyName||result.project?.name||'');
-   if(result.project){
-    const meta=record(result.project.metadata);
-    const localMeta=readJson<MapProjectData|null>(projectMetaKey,indexedMeta||null);
-    setProjectData(prev=>({
-      ...prev,name:localMeta?.name||result.project?.propertyName||result.project?.name||prev.name,
-      owner:result.project?.ownerName||localMeta?.owner||prev.owner,
-      cpf:String(meta.ownerCpf||localMeta?.cpf||''),rg:String(meta.ownerRg||localMeta?.rg||''),
-      owner2:projectOwners(result.project)[1]?.name||localMeta?.owner2||'',
-      additionalOwners:(Array.isArray(meta.additionalOwners)||meta.owner2||meta.secondOwnerName)
-        ?projectOwners(result.project).slice(1)
-        :(localMeta?.additionalOwners?.length?localMeta.additionalOwners:projectOwners({ownerName:result.project?.ownerName,metadata:{owner2:localMeta?.owner2||''}}).slice(1)),
-      city:localMeta?.city||result.project?.municipality||prev.city,
-      uf:localMeta?.uf||result.project?.stateCode||prev.uf,
-      description:localMeta?.description||result.project?.description||prev.description
-    }));
-   }
-   const c=result.project;
+   setProjectName(remoteProject.propertyName||remoteProject.name||'');
+   const meta=record(remoteProject.metadata);
+   setProjectData(prev=>({
+      ...prev,name:remoteProject.propertyName||remoteProject.name||prev.name,
+      owner:remoteProject.ownerName||prev.owner,
+      cpf:String(meta.ownerCpf||''),rg:String(meta.ownerRg||''),
+      owner2:projectOwners(remoteProject)[1]?.name||'',
+      additionalOwners:projectOwners(remoteProject).slice(1),
+      city:remoteProject.municipality||prev.city,
+      uf:remoteProject.stateCode||prev.uf,
+      description:remoteProject.description||prev.description
+   }));
+   const c=remoteProject;
    if(c&&Number.isFinite(c.centerLatitude)&&Number.isFinite(c.centerLongitude))mapRef.current?.setView([Number(c.centerLatitude),Number(c.centerLongitude)],Math.min(19,Math.max(4,c.defaultZoom||15)));
-   setRemoteReady(true);setStatus(useLocal?'Rascunho local recuperado.':'Projeto da nuvem carregado.');
-  }).catch(()=>{if(!cancelled){notify('Não foi possível carregar o projeto da nuvem. Rascunho local preservado.');setSaveError('A API não carregou a revisão do projeto. Confira o domínio da API e a Function antes de sincronizar.');}});
+   setRemoteReady(true);setProjectLoadFailed(false);setStatus('Projeto da nuvem carregado.');
+   // Personalização é complementar: não deve manter o mapa bloqueado para edição
+   // enquanto o projeto e sua revisão já foram carregados. Não aplique resposta
+   // atrasada se o usuário já alterou as feições.
+   void getDocumentCustomization(session).then(result=>{
+    if(cancelled||featureRef.current!==current)return;
+    const options=record(record(result.customization).options);
+    const enriched=current.map(f=>{
+     if(f.geometry.type!=='Polygon')return f;
+     const count=Math.max(0,f.geometry.coordinates[0].length-1);
+     const shared=readConfrontants(options,projectId,String(f.id));
+     return shared?{...f,properties:mergeConfrontantsIntoProperties(record(f.properties),count,shared)}:f;
+    });
+    featureRef.current=enriched;setFeatures(enriched);
+   }).catch(()=>{/* projeto segue normalmente sem personalização */});
+  }).catch(error=>{if(!cancelled){remoteRevision.current='';loadedProjectRef.current=null;loadedProjectAccountRef.current=null;setRemoteReady(false);setProjectLoadFailed(true);const detail=error instanceof Error?error.message:'erro de conexão';notify(`Não foi possível carregar o projeto da nuvem: ${detail}`);setSaveError(`A nuvem não carregou o projeto e sua revisão (${detail}). Tente carregar novamente antes de editar ou salvar.`);}});
   return()=>{cancelled=true;};
- },[projectId,session,notify,storageKey]);
+ },[projectId,session,notify,storageKey,projectLoadAttempt]);
  useEffect(()=>{
   if(!projectId||!remoteReady)return;
   if(requestedProjectPanel&&appliedProjectPanelRequest.current!==projectId){appliedProjectPanelRequest.current=projectId;setPanel('project');}
+  if(requestedTerrainPanel&&!panel)setPanel('terrain');
   const requestKey=`${projectId}:${requestedFeatureId}:${requestedFeatureEdit?'edit':'view'}`;
   if(!requestedFeatureId||appliedFocusRequest.current===requestKey)return;
   const target=features.find(item=>String(item.id)===requestedFeatureId);if(!target)return;
@@ -1233,11 +1257,19 @@ export function OperationalMap(){
   };
    const navigateBack=async()=>{if(await confirmMapExit())navigate('/mapa/?novo=1');};
    const navigateHome=async()=>{if(await confirmMapExit())navigate('/');};
-  const home=()=>mapRef.current?.setView(place?.center||[-14.2,-52.3],13,{animate:true});
+  const home=()=>{
+  const center:[number,number]=place?.center||[-14.2,-52.3];
+  if(mapMode==='3d'){globeControllerRef.current?.flyTo(center,13);return;}
+  mapRef.current?.setView(center,13,{animate:true});
+ };
  const locateUser=()=>{
   if(!navigator.geolocation){notify('A localização não está disponível neste navegador.');return;}
   navigator.geolocation.getCurrentPosition(
-   position=>mapRef.current?.flyTo([position.coords.latitude,position.coords.longitude],16),
+   position=>{
+    const center:[number,number]=[position.coords.latitude,position.coords.longitude];
+    if(mapMode==='3d')globeControllerRef.current?.flyTo(center,16);
+    else mapRef.current?.flyTo(center,16);
+   },
    error=>notify(error.code===1?'A permissão para acessar a localização foi negada.':error.code===2?'Não foi possível determinar a localização deste dispositivo.':'A consulta de localização expirou. Tente novamente.'),
    {timeout:12000,maximumAge:60000}
   );
@@ -1293,14 +1325,69 @@ export function OperationalMap(){
   const m=latestMapState.current;const qs=new URLSearchParams({lat:round(m.lat),lng:round(m.lng),zoom:String(m.zoom)});if(place){qs.set('uf',place.uf);qs.set('city',place.name);qs.set('cityId',place.id);}if(projectId)qs.set('project',projectId);const url=`${window.location.origin}/mapa/trabalho/?${qs.toString()}`;
   try{await navigator.clipboard.writeText(url);notify('Link do enquadramento copiado. O desenho local não é compartilhado.');}catch{notify('Não foi possível copiar o link.');}
  };
+ const printSelectedPolygon=()=>{
+  const selected=selectedFeature?features.find(item=>String(item.id)===selectedFeature):undefined;
+  if(selected&&selected.geometry.type!=='Polygon'&&selected.geometry.type!=='MultiPolygon'){
+   notify('Selecione um polígono para gerar a prancha técnica.');return;
+  }
+  const polygon=selected||features.find(item=>(item.geometry.type==='Polygon'||item.geometry.type==='MultiPolygon')&&item.properties?.hidden!==true);
+  if(!polygon){notify('Desenhe ou importe um polígono antes de imprimir a prancha.');return;}
+  setPrintFeature(polygon);
+ };
  const moreToolsSelected=isMoreToolsSelected({paletteOpen,vertexRemoval:vertexRemovalMode,autoPoints:editMidpointsEnabled,snap:snapEnabled,activeLegacy,tool});
  const legacyToolSelectionState={tool,activeLegacy,autoPoints:editMidpointsEnabled,snap:snapEnabled,vertexRemoval:vertexRemovalMode,showMeasures:measureLabels,basemap:mapMode};
  const detailsFeature=detailsFeatureId?features.find(item=>String(item.id)===detailsFeatureId)??null:null;
  const mapContextEditFeature=mapContext&&selectedFeature?features.find(item=>String(item.id)===selectedFeature)??null:null;
  const restore=(snapshot:{date:string;features:MapFeature[]})=>{const updated=snapshot.features.map(f=>structuredClone(f));featureRef.current=updated;setFeatures(updated);setHistoryOpen(false);setStatus('Versão local restaurada. Salve para preservá-la.');};
+ const handleGlobeMapClick=(location:[number,number])=>{
+  const [lat,lng]=location;
+  setCoords([lat,lng]);
+  if(toolRef.current==='polygon'){
+   const previous=draftRef.current.at(-1);
+   if(previous&&Math.abs(previous[0]-lat)<=1e-10&&Math.abs(previous[1]-lng)<=1e-10)return;
+   const next=[...draftRef.current,[lat,lng] as [number,number]];
+   draftRef.current=next;setDraft(next);
+   setStatus(`${next.length} ${next.length===1?'vértice marcado':'vértices marcados'} no polígono. Finalize quando terminar.`);
+   return;
+  }
+  queryFeatureRef.current(L.latLng(lat,lng));
+ };
+ const handleGlobeFeatureClick=(id:string)=>{
+  setInfoExpanded(false);setSelectedFeature(id);setDetailsFeatureId(id);setEditingFeature(null);setContextAt(null);setMapContext(null);setPanel('layers');invalidateOfficialInfo();
+ };
+ const handleGlobeMapContext=(location:[number,number],point:[number,number])=>{
+  const screen=container.current?.parentElement;
+  const width=screen?.clientWidth||window.innerWidth,height=screen?.clientHeight||window.innerHeight;
+  setContextAt(null);
+  setMapContext({x:Math.max(8,Math.min(point[0],width-236)),y:Math.max(75,Math.min(point[1],height-235)),lat:location[0],lng:location[1]});
+ };
+ const handleGlobeFeatureContext=(id:string,location:[number,number],point:[number,number])=>{
+  const target=featureRef.current.find(item=>String(item.id)===id);
+  if(toolRef.current!=='pan'||target?.geometry.type!=='Polygon'){
+   handleGlobeMapContext(location,point);return;
+  }
+  const screen=container.current?.parentElement;
+  const width=screen?.clientWidth||window.innerWidth,height=screen?.clientHeight||window.innerHeight;
+  invalidateOfficialInfo();setInfoExpanded(false);setMapContext(null);setSelectedFeature(id);setDetailsFeatureId(id);setEditingFeature(null);setPanel('layers');setContextMenuView('main');
+  setContextAt({x:Math.max(12,Math.min(point[0],width-220)),y:Math.max(76,Math.min(point[1],height-290)),id,lat:location[0],lng:location[1]});
+ };
+ const handleGlobeMoveVertex=(id:string,index:number,coordinate:[number,number])=>{
+  setFeatures(current=>{
+   const next=current.map(item=>{
+    if(String(item.id)!==id||item.geometry.type!=='Polygon')return item;
+    const ring=openRing(item.geometry.coordinates[0]);
+    if(!ring[index])return item;
+    ring[index]=[coordinate[0],coordinate[1],...ring[index].slice(2)];
+    return {...item,geometry:{...item.geometry,coordinates:replaceExteriorRing(item.geometry.coordinates,closeRing(ring))}};
+   });
+   featureRef.current=next;return next;
+  });
+  setStatus('Vértice atualizado no polígono. Confira a geometria e salve o projeto para conservar a edição.');
+ };
  if(!place&&!projectId)return <main className="map-missing"><MapIcon size={42}/><h1>Selecione um município</h1><p>Primeiro escolha um estado e um município no mapa territorial.</p><button className="button primary" onClick={navigateBack}>Abrir mapa do Brasil</button></main>;
  return <main className="operational-screen">
-   <div className={`operational-leaflet ${tool==='pan'?'map-pan-ready':''}`} ref={container} aria-label="Mapa operacional. Arraste para mover o mapa e use as ferramentas para desenhar." />
+ <div className={`operational-leaflet ${tool==='pan'?'map-pan-ready':''}`} ref={container} style={{display: mapMode === '3d' ? 'none' : 'block'}} aria-label="Mapa operacional. Arraste para mover o mapa e use as ferramentas para desenhar." />
+ {MAP_GLOBE_3D_ENABLED && Globe3D && mapMode === '3d' && <Suspense fallback={<div className="map-globe-3d map-globe-loading" role="status">Carregando mapa 3D…</div>}><Globe3D center={[latestMapState.current.lat,latestMapState.current.lng]} zoom={latestMapState.current.zoom} terrainUrl={import.meta.env.DEV?'/api/terrain/{z}/{x}/{y}.png':`${GEOSERVICES_BASE}/terrain/{z}/{x}/{y}.png`} features={features} draft={draft} tool={tool} selectedFeatureId={selectedFeature} editingFeatureId={editingFeature} onMapClick={handleGlobeMapClick} onFeatureClick={handleGlobeFeatureClick} onFeatureContext={handleGlobeFeatureContext} onMapContext={handleGlobeMapContext} onMoveVertex={handleGlobeMoveVertex} onFinishDrawing={()=>endDrawingRef.current()} onViewChange={(center,nextZoom)=>{latestMapState.current={lat:center[0],lng:center[1],zoom:nextZoom};sessionStorage.setItem('surveyor-map-last-view-v1',JSON.stringify(latestMapState.current));}} onControllerChange={controller=>{globeControllerRef.current=controller;}} /></Suspense>}
   {mapError&&<div className="map-recovery" role="alert"><strong>Não foi possível iniciar o mapa</strong><p>O navegador encontrou um erro ao carregar o editor.</p><code>{mapError}</code><button type="button" onClick={()=>{setMapError(null);setMapAttempt(n=>n+1);}}>Tentar novamente</button><button type="button" onClick={navigateBack}>Voltar ao Brasil</button></div>}
   <header className="map-topbar">
    <button type="button" className="map-home-return" title="Voltar ao início" aria-label="Voltar à página inicial" onClick={navigateHome}><ArrowLeft size={18}/></button>
@@ -1309,7 +1396,7 @@ export function OperationalMap(){
     <div className="map-tools-group">{button('Camadas',<Layers3 size={17}/>,()=>{setPanel(p=>p==='layers'?null:'layers');setBaseMenu(false);},panel==='layers')}</div>
     <div className="map-tools-group">{button('Polígono',<Pentagon size={17}/>,async()=>{const next=tool==='polygon'?'pan':'polygon';if(!await changeTool(next,next==='pan'))return;setPointDialog(false);},tool==='polygon')}{button('Marcar ponto',<MapPin size={17}/>,async()=>{if(pointDialog){await changeTool('pan',true);setPointDialog(false);return;}if(await changeTool('point'))setPointDialog(true);},tool==='point')}{readyPointBatches.length>0&&button('Gerar polígono',<Pentagon size={17}/>,()=>{if(readyPointBatches.length===1)void makePolygonFromPoints(readyPointBatches[0].id);else setPointBatchMenu(v=>!v);},pointBatchMenu)}{button('Gleba',<Scissors size={17}/>,()=>{setPaletteOpen(false);setBaseMenu(false);setPanel(p=>p==='gleba'?null:'gleba');},panel==='gleba',false,'Dividir polígono em glebas e extrair perímetros')}{button('Mais',<ChevronDown size={17} className={paletteOpen?'map-more-chevron open':'map-more-chevron'}/>,()=>{setPaletteOpen(v=>!v);setBaseMenu(false);},moreToolsSelected)}</div>
     <div className="map-tools-group"><button type="button" className={`map-tool ${baseMenu?'map-tool-active':''}`} aria-label="Mapa" title="Mapa" aria-controls="map-basemap-menu" aria-expanded={baseMenu} onClick={()=>{setBaseMenu(v=>!v);setExportMenu(false);}}><MapIcon size={17}/><span>Mapa</span></button></div>
-    <div className="map-tools-group">{button('Importar',<Upload size={17}/>,()=>setModal('import'))}{button('Exportar',<Download size={17}/>,()=>{setExportMenu(v=>!v);setBaseMenu(false);},exportMenu,draft.length>0,draft.length?'Finalize ou cancele o desenho para exportar':undefined)}</div>
+    <div className="map-tools-group">{button('Importar',<Upload size={17}/>,()=>setModal('import'))}{button('Exportar',<Download size={17}/>,()=>{setExportMenu(v=>!v);setBaseMenu(false);},exportMenu,draft.length>0,draft.length?'Finalize ou cancele o desenho para exportar':undefined)}{button('Imprimir',<Printer size={17}/>,printSelectedPolygon,false,draft.length>0,draft.length?'Finalize ou cancele o desenho antes de imprimir':'Gerar prancha técnica do polígono')}</div>
     <div className="map-tools-group">{button('Compartilhar',<Share2 size={17}/>,()=>void share())}</div>
     {(draft.length>0||historyCount.undo>0||historyCount.redo>0)&&<div className="map-tools-group map-tools-undo">{button('Desfazer',<Undo2 size={16}/>,undo,false,!draft.length&&!historyCount.undo,'Desfazer último ponto ou alteração (Ctrl+Z)')}{button('Refazer',<Redo2 size={16}/>,redo,false,!historyCount.redo,'Refazer alteração (Ctrl+Shift+Z)')}</div>}
    </div>
@@ -1324,7 +1411,7 @@ export function OperationalMap(){
    {draft.length>0&&<small>{draft.length} {draft.length===1?'vértice':'vértices'} marcados</small>}
   </div>}
   {pointBatchMenu&&readyPointBatches.length>1&&<div className="map-point-batch-menu" role="dialog" aria-label="Gerar polígono a partir de pontos"><strong>Escolha os pontos para ligar</strong><p>Os vértices serão conectados na ordem do arquivo original.</p>{readyPointBatches.map(batch=><button key={batch.id} onClick={()=>void makePolygonFromPoints(batch.id)}><Pentagon size={16}/><span>{batch.label}<small>{batch.points.length} pontos</small></span></button>)}<button className="map-point-batch-dismiss" onClick={()=>setPointBatchMenu(false)}>Cancelar</button></div>}
-  {baseMenu&&<div id="map-basemap-menu" className="map-basemap-popover map-basemap-rich" role="group" aria-label="Visualização do mapa"><h4>Visualização do mapa</h4><button type="button" className="map-basemap-option" aria-label="Visão territorial" aria-pressed={false} onClick={()=>navigateBack()}><img src="/basemap-thumbs/territorial-brazil.webp" alt=""/><span className="map-basemap-label">Visão territorial</span></button>{basemapOptions.map(([kind,label])=><button type="button" className={`map-basemap-option ${mapMode===kind?'selected':''}`} aria-label={label} aria-pressed={mapMode===kind} title={kind==='clarity'?'Imagens de arquivo; podem ser mais antigas que o Satélite padrão.':label} key={kind} onClick={()=>{setMapMode(kind);setBaseMenu(false);}}><img src={`/basemap-thumbs/${kind==='clarity'||kind==='cloudless'?'satellite':kind}.jpg`} alt=""/><span className="map-basemap-label">{label}</span>{mapMode===kind&&<Check size={16}/>}</button>)}</div>}
+  {baseMenu&&<div id="map-basemap-menu" className="map-basemap-popover map-basemap-rich" role="group" aria-label="Visualização do mapa"><h4>Visualização do mapa</h4><button type="button" className="map-basemap-option" aria-label="Visão territorial" aria-pressed={false} onClick={()=>navigateBack()}><img src="/basemap-thumbs/territorial-brazil.webp" alt=""/><span className="map-basemap-label">Visão territorial</span></button>{basemapOptions.map(([kind,label])=><button type="button" className={`map-basemap-option ${mapMode===kind?'selected':''}`} aria-label={label} aria-pressed={mapMode===kind} title={kind==='clarity'?'Imagens de arquivo; podem ser mais antigas que o Satélite padrão.':kind==='3d'?'Globo terrestre 3D interativo':label} key={kind} onClick={async()=>{if(kind==='3d'&&toolRef.current!=='pan'&&!await changeTool('pan'))return;setMapMode(kind);setBaseMenu(false);}}><img src={`/basemap-thumbs/${kind==='clarity'||kind==='cloudless'||kind==='3d'?'satellite':kind}.jpg`} alt=""/><span className="map-basemap-label">{label}</span>{mapMode===kind&&<Check size={16}/>}</button>)}</div>}
   {exportMenu&&<div className="map-export-popover"><h4>Exportar projeto</h4><button onClick={()=>beginExportPreflight(()=>{exportFile();setExportMenu(false);})}>GeoJSON</button><button onClick={()=>beginExportPreflight(()=>{downloadText('surveyor.kml',toKml(featureRef.current),'application/vnd.google-earth.kml+xml');setExportMenu(false);})}>KML</button><button onClick={()=>beginExportPreflight(()=>{downloadText('surveyor.dxf',featuresToDxf(featureRef.current),'application/dxf');setExportMenu(false);})}>AutoCAD (.dxf)</button><button onClick={()=>beginExportPreflight(()=>{downloadText('surveyor.csv',toCsv(featureRef.current),'text/csv;charset=utf-8');setExportMenu(false);})}>CSV</button><button onClick={()=>beginExportPreflight(()=>{downloadText('surveyor-feicoes.txt',featureRef.current.map(f=>JSON.stringify(f)).join('\n'),'text/plain');setExportMenu(false);})}>TXT</button><button onClick={()=>beginExportPreflight(()=>setShapeDialog(true))}>Shapefile (.zip)</button><button onClick={()=>beginExportPreflight(()=>{downloadBytes('surveyor-pacote-tecnico.zip',toTechnicalPackage(featureRef.current,projectData));notify('Pacote técnico de trabalho exportado.');setExportMenu(false);})}>Pacote técnico (.zip)</button></div>}
   {paletteOpen&&<div className="map-tools-palette map-tools-legacy"><header><strong>Ferramentas adicionais · {legacyMapTools.filter(x=>!['polygon','point','mark','coordinates','cancel','edit','delete','refresh','terrain'].includes(x.id)).length+1}</strong><button onClick={()=>setPaletteOpen(false)} aria-label="Fechar ferramentas"><X size={15}/></button></header><div className="map-tools-legacy-grid">{legacyMapTools.filter(entry=>!['polygon','point','mark','coordinates','cancel','edit','delete','refresh','terrain'].includes(entry.id)).map(entry=><button key={entry.id} type="button" className={`map-legacy-tool ${isLegacyToolSelected(entry.id,legacyToolSelectionState)?'map-legacy-active':''}`} aria-pressed={isLegacyToolSelected(entry.id,legacyToolSelectionState)} title={entry.label} aria-label={entry.label} onClick={()=>useLegacyTool(entry.id)}>{legacyIcons[entry.icon]}<span>{entry.label}</span></button>)}<button type="button" className="map-legacy-tool" onClick={()=>{setPaletteOpen(false);const polys=featureRef.current.filter(f=>f.geometry.type==='Polygon'&&f.properties?.hidden!==true);if(!polys.length){notify('Desenhe primeiro um polígono no mapa para gerar faixa paralela / buffer.');return;}if(!selectedFeature)setSelectedFeature(String(polys[0].id));setTerrainModal('buffer');}}><SlidersHorizontal size={18}/><span>Buffer / Recuo (m)</span></button></div></div>}
   {historyOpen&&<aside className="map-flyout"><div className="map-flyout-head"><strong>Versões locais</strong><button onClick={()=>setHistoryOpen(false)} aria-label="Fechar"><X size={17}/></button></div><div className="map-flyout-body">{versions.length?versions.map(v=><button key={v.date} onClick={()=>restore(v)}><History size={16}/>{new Date(v.date).toLocaleString('pt-BR')} ({v.features.length} feições)</button>):<p>Nenhuma versão local salva.</p>}</div></aside>}
@@ -1332,9 +1419,10 @@ export function OperationalMap(){
    ['seia-cefir-ba','SEIA / CEFIR — Bahia'],['sicar-car','SICAR / CAR — Brasil'],['sigef-incra','INCRA / SIGEF — referência'],['qgis-arcgis','QGIS / ArcGIS / software SIG'],['other','Outro sistema']
   ] as [import('./shapefileExport').ShapeTarget,string][]).map(([id,title])=><label className={shapeProfile===id?'selected':''} key={id}><input name="shp-profile" type="radio" value={id} checked={shapeProfile===id} onChange={()=>setShapeProfile(id)}/><span>{title}</span></label>)}</div><footer><button onClick={()=>setShapeDialog(false)}>Cancelar</button><button className="map-primary" onClick={()=>{try{const result=toShapefileZip(featureRef.current,shapeProfile);downloadBytes(shapeProfile==='seia-cefir-ba'?'shapeImovelRural-SEIA-CEFIR.zip':`surveyor-${shapeProfile}.zip`,result);setShapeDialog(false);notify('Shapefile gerado.');}catch(err){notify(err instanceof Error?err.message:'Falha ao exportar Shapefile.');}}}>Validar e gerar</button></footer></section></div>}
   {legacyDraftAvailable&&<div className="map-legacy-recovery" role="status"><strong>Rascunho de versão anterior encontrado neste navegador.</strong> <span>Por segurança, não foi carregado automaticamente nesta conta.</span> <button type="button" onClick={recoverLegacyDraft}>Revisar e recuperar rascunho antigo</button> <button type="button" onClick={()=>setLegacyDraftAvailable(false)}>Ocultar aviso</button></div>}
-  <WorkSidebar panel={panel==='gleba'?null:panel} municipalityState={municipalityState} recommendationUF={place?.uf||projectData.uf} saveError={saveError} onBackupDraft={exportFile} onClose={()=>setPanel(null)} onCatalog={()=>setModal('catalog')} project={projectData} onProjectChange={setProjectData} onSave={saveProject} cloudPending={cloudPending} activeLayers={officialLayers} onToggleLayer={toggleLayer} onToggleRecommendedLayer={toggleRecommendedLayer} onRemoveLayer={removeLayer} onOpacityLayer={opacityLayer} onRefreshLayer={refreshOfficialLayer} features={features} selectedFeature={selectedFeature} onRemoveFeature={removeMapFeature} onStyleFeature={styleFeatureById} onDivideFeature={id=>{setSelectedFeature(id);setPanel('gleba');}} onRenameFeature={(id,name)=>{setFeatures(current=>{const next=current.map(f=>String(f.id)===id?{...f,properties:{...f.properties,name}}:f);featureRef.current=next;return next;});}} onConfrontantFeature={(id,values)=>saveConfrontants(values,id)} onConfrontantDetailFeature={(id,values)=>saveConfrontantDetails(values,id)} />
+  <WorkSidebar panel={panel==='gleba'?null:panel} municipalityState={municipalityState} recommendationUF={mapRecommendationUF(place?.uf,projectData.uf,municipalityState)} saveError={saveError} projectLoadFailed={projectLoadFailed} onRetryProjectLoad={()=>{setSaveError('');setProjectLoadAttempt(value=>value+1);}} onBackupDraft={exportFile} onClose={()=>setPanel(null)} onCatalog={()=>setModal('catalog')} project={projectData} onProjectChange={setProjectData} onSave={saveProject} cloudPending={cloudPending} activeLayers={officialLayers} onToggleLayer={toggleLayer} onToggleRecommendedLayer={toggleRecommendedLayer} onRemoveLayer={removeLayer} onOpacityLayer={opacityLayer} onRefreshLayer={refreshOfficialLayer} features={features} selectedFeature={selectedFeature} onRemoveFeature={removeMapFeature} onStyleFeature={styleFeatureById} onDivideFeature={id=>{setSelectedFeature(id);setPanel('gleba');}} onRenameFeature={(id,name)=>{setFeatures(current=>{const next=current.map(f=>String(f.id)===id?{...f,properties:{...f.properties,name}}:f);featureRef.current=next;return next;});}} onConfrontantFeature={(id,values)=>saveConfrontants(values,id)} onConfrontantDetailFeature={(id,values)=>saveConfrontantDetails(values,id)} />
   {detailsFeature&&<FeatureDetailsPanel feature={detailsFeature} uf={place?.uf||projectData.uf} onClose={()=>setDetailsFeatureId(null)} onBeforeExport={beginExportPreflight} />}
   {panel==='gleba'&&<GlebaPanel features={features} selected={selectedFeature} onClose={()=>setPanel(null)} onChoose={id=>setSelectedFeature(id)} onCreate={createGlebas} onExtractManual={extractDrawnGleba} onStyleFeature={styleFeatureById} onRemoveFeature={removeMapFeature} onDraw={async(kind,parentId)=>{if(!await changeTool(kind))return;glebaDrawingRef.current=kind;glebaParentRef.current=parentId;notify(kind==='polygon'?'Clique no mapa para desenhar a gleba manual.':'Desenhe a linha guia e finalize.');}}/>}
+ {panel==='terrain'&&<aside className="map-flyout map-terrain-flyout" aria-label="Reconhecimento de Terreno"><div className="map-flyout-head"><strong>Reconhecimento de Terreno</strong><button onClick={()=>setPanel(null)} aria-label="Fechar"><X size={17}/></button></div><div className="map-flyout-body"><TerrainRecognitionPanel features={features} onApplyConfrontants={(featureId,confrontants)=>{setFeatures(current=>{const next=current.map(f=>String(f.id)===featureId?{...f,properties:{...f.properties,confrontants:{...(f.properties?.confrontants as Record<string,string>||{}),...confrontants}}} :f);featureRef.current=next;return next;});notify('Confrontantes aplicados ao polígono.');}}/></div></aside>}
   {officialInfo&&infoExpanded&&<section className="map-official-details" aria-label="Dados de imóvel oficial"><header><strong>Dados oficiais · {officialInfo.layer}</strong><button onClick={()=>setInfoExpanded(false)} aria-label="Fechar detalhes"><X size={16}/></button></header>{officialInfo.loading&&<p className="map-official-progress" role="status">As fontes estão respondendo; os dados aparecem conforme cada consulta termina.</p>}{officialMetrics&&officialMetrics.areaM2>0&&<div className="map-official-area"><strong>Área da geometria retornada</strong><span>{(officialMetrics.areaM2/10000).toLocaleString('pt-BR',{maximumFractionDigits:4})} ha</span>{officialTarefa?<small>≈ {officialTarefa.replace(/\s+tarefas$/,'')} {officialTarefaUnit}</small>:officialInfo.uf&&<small>Conversão regional de tarefa não cadastrada · {officialInfo.uf}</small>}</div>}{officialInfo.sources.map(source=><article className={'map-official-source map-official-source--'+source.status} key={source.id}><header><strong>{source.group}</strong><span>{source.status==='loading'?'Consultando…':source.status==='found'?'Dados encontrados':source.status==='empty'?'Sem registro no ponto':'Fonte indisponível'}</span></header><small>{source.label}</small>{source.status==='loading'?<p role="status">Aguardando retorno desta fonte.</p>:source.status==='empty'?<p>Nenhum registro deste tipo foi informado neste ponto.</p>:source.status==='unavailable'?<p>Esta fonte não respondeu ou não disponibilizou um formato de consulta compatível agora.</p>:<dl>{Object.entries(source.attributes||{}).filter(([_,value])=>value!=null&&String(value).trim()).map(([key,value])=><div key={key}><dt>{key.replace(/_/g,' ')}</dt><dd>{String(value)}</dd></div>)}</dl>}</article>)}<p>Consulta: {officialInfo.lat.toFixed(6)}, {officialInfo.lng.toFixed(6)}</p>{!officialInfo.loading&&officialInfo.attributes&&<button className="map-primary" onClick={()=>void exportOfficialAt(officialInfo.lat,officialInfo.lng)}>Baixar pacote ZIP com dados e geometria disponível</button>}</section>}
   {mapContext&&<div className="map-feature-context" role="menu" aria-label={tool==='pan'?'Ações no mapa':`Ações da ferramenta ${mapToolLabels[tool]}`} style={{left:mapContext.x,top:mapContext.y}} onContextMenu={event=>event.preventDefault()}>
    <strong>{tool==='pan'?'Ações no mapa':`Ferramenta: ${mapToolLabels[tool]}`}</strong>
@@ -1352,19 +1440,37 @@ export function OperationalMap(){
   </div>}
   {contextAt&&<div className="map-feature-context" role="menu" aria-label="Ações do polígono selecionado" style={{left:contextAt.x,top:contextAt.y}} onContextMenu={event=>event.preventDefault()}>
     <strong>Polígono selecionado</strong>
-    <div className="map-context-coordinates" role="group" aria-label="Coordenadas do mapa"><span>{formatMapCoordinates(contextAt.lat,contextAt.lng)}</span><button type="button" aria-label="Copiar coordenadas" title="Copiar coordenadas" onClick={()=>void copyMapCoordinates(contextAt.lat,contextAt.lng)}><Copy size={14}/></button></div>
-    <button type="button" disabled={featureRef.current.find(item=>String(item.id)===contextAt.id)?.properties?.locked===true} title={featureRef.current.find(item=>String(item.id)===contextAt.id)?.properties?.locked===true?'Desbloqueie o polígono no painel Camadas para editar os vértices':'Editar os vértices deste polígono'} onClick={()=>beginVertexEditing(contextAt.id)}>Editar vértices</button>
-    <button onClick={()=>{setSelectedFeature(contextAt.id);setDetailsFeatureId(contextAt.id);setInfoExpanded(false);setPanel('layers');setContextAt(null);}}>Ver detalhes</button>
-    <label className="map-context-color">Cor de preenchimento<input aria-label="Preenchimento do polígono" type="color" value={String(featureRef.current.find(f=>String(f.id)===contextAt.id)?.properties?.fillColor||'#f2c313')} onChange={e=>styleFeatureById(contextAt.id,{fillColor:e.target.value})}/></label>
-    <label className="map-context-color">Cor da borda<input aria-label="Borda do polígono" type="color" value={String(featureRef.current.find(f=>String(f.id)===contextAt.id)?.properties?.strokeColor||'#efaf0e')} onChange={e=>styleFeatureById(contextAt.id,{strokeColor:e.target.value})}/></label>
-    {renameDraft?.id===contextAt.id?<form className="map-context-rename" onSubmit={event=>{event.preventDefault();const name=renameDraft.name.trim();if(name)styleFeatureById(renameDraft.id,{name});setRenameDraft(null);setContextAt(null);}}><label>Nome da área<input autoFocus maxLength={180} value={renameDraft.name} onChange={event=>setRenameDraft({...renameDraft,name:event.target.value})}/></label><div><button type="submit" disabled={!renameDraft.name.trim()}>Salvar nome</button><button type="button" onClick={()=>setRenameDraft(null)}>Cancelar</button></div></form>:<button onClick={()=>{const f=featureRef.current.find(x=>String(x.id)===contextAt.id);if(f)setRenameDraft({id:contextAt.id,name:String(f.properties?.name||'Área')});}}>Renomear área</button>}
-    <button onClick={()=>{const f=featureRef.current.find(x=>String(x.id)===contextAt.id);if(f?.geometry.type==='Polygon'){const bounds=L.geoJSON(f).getBounds();if(bounds.isValid())mapRef.current?.fitBounds(bounds,{padding:[90,90]});}setContextAt(null);}}>Aproximar ao polígono</button>
-    <button title="Abrir a configuração da divisão antes de aplicar" onClick={()=>{setSelectedFeature(contextAt.id);setPanel('gleba');setContextAt(null);}}>Configurar divisão em glebas</button>
-    <button onClick={()=>{setSelectedFeature(contextAt.id);setTerrainModal('frontback');setContextAt(null);}}>Classificar Frente / Fundo / Testadas</button>
-    <button onClick={()=>{setSelectedFeature(contextAt.id);setTerrainModal('buffer');setContextAt(null);}}>Gerar Faixa Paralela / Buffer (m)</button>
-    <button onClick={()=>{const id=contextAt.id;setFeatures(current=>{const next=current.map(f=>String(f.id)===id?reversePolygonRing(f):f);featureRef.current=next;return next;});setContextAt(null);notify('Sentido de caminhamento dos vértices invertido (Horário ↔ Anti-horário).');}}>Inverter sentido dos vértices</button>
-    <button onClick={exportContextPackage}>Baixar pacote ZIP · desenho</button>
-    <button className="map-context-danger" onClick={()=>{const id=contextAt.id;void requestConfirmation({title:'Remover elemento?',message:'Este elemento será removido do rascunho atual.',confirmLabel:'Remover elemento',destructive:true}).then(confirmed=>{if(!confirmed)return;setFeatures(current=>{const next=current.filter(f=>String(f.id)!==id);featureRef.current=next;return next;});setSelectedFeature(null);setEditingFeature(null);setContextAt(null);});}}>Remover polígono</button>
+    {contextMenuView==='main'&&<>
+     <div className="map-context-coordinates" role="group" aria-label="Coordenadas do mapa"><span>{formatMapCoordinates(contextAt.lat,contextAt.lng)}</span><button type="button" aria-label="Copiar coordenadas" title="Copiar coordenadas" onClick={()=>void copyMapCoordinates(contextAt.lat,contextAt.lng)}><Copy size={14}/></button></div>
+     <button type="button" disabled={featureRef.current.find(item=>String(item.id)===contextAt.id)?.properties?.locked===true} title={featureRef.current.find(item=>String(item.id)===contextAt.id)?.properties?.locked===true?'Desbloqueie o polígono no painel Camadas para editar os vértices':'Editar os vértices deste polígono'} onClick={()=>beginVertexEditing(contextAt.id)}>Editar vértices</button>
+     <button onClick={()=>{setSelectedFeature(contextAt.id);setDetailsFeatureId(contextAt.id);setInfoExpanded(false);setPanel('layers');setContextAt(null);}}>Ver detalhes</button>
+     <button onClick={()=>{const f=featureRef.current.find(x=>String(x.id)===contextAt.id);if(f?.geometry.type==='Polygon'){const bounds=L.geoJSON(f).getBounds();if(bounds.isValid())mapRef.current?.fitBounds(bounds,{padding:[90,90]});}setContextAt(null);}}>Aproximar ao polígono</button>
+     <button type="button" className="map-context-more" onClick={()=>setContextMenuView('actions')}><MoreHorizontal size={16}/>Mais ações</button>
+    </>}
+    {contextMenuView==='actions'&&<div className="map-context-secondary" role="group" aria-label="Grupos de ações do polígono">
+     <button type="button" onClick={()=>setContextMenuView('main')}>‹ Voltar ao menu</button>
+     <button type="button" onClick={()=>setContextMenuView('appearance')}>Aparência e nome</button>
+     <button type="button" onClick={()=>setContextMenuView('operations')}>Divisão e análise</button>
+     <button type="button" onClick={()=>setContextMenuView('file')}>Geometria e arquivo</button>
+    </div>}
+    {contextMenuView==='appearance'&&<div className="map-context-secondary" role="group" aria-label="Aparência e nome">
+     <button type="button" onClick={()=>setContextMenuView('actions')}>‹ Voltar às ações</button>
+     <label className="map-context-color">Preenchimento<input aria-label="Preenchimento do polígono" type="color" value={String(featureRef.current.find(f=>String(f.id)===contextAt.id)?.properties?.fillColor||'#f2c313')} onChange={e=>styleFeatureById(contextAt.id,{fillColor:e.target.value})}/></label>
+     <label className="map-context-color">Borda<input aria-label="Borda do polígono" type="color" value={String(featureRef.current.find(f=>String(f.id)===contextAt.id)?.properties?.strokeColor||'#efaf0e')} onChange={e=>styleFeatureById(contextAt.id,{strokeColor:e.target.value})}/></label>
+     {renameDraft?.id===contextAt.id?<form className="map-context-rename" onSubmit={event=>{event.preventDefault();const name=renameDraft.name.trim();if(name)styleFeatureById(renameDraft.id,{name});setRenameDraft(null);setContextAt(null);}}><label>Nome da área<input autoFocus maxLength={180} value={renameDraft.name} onChange={event=>setRenameDraft({...renameDraft,name:event.target.value})}/></label><div><button type="submit" disabled={!renameDraft.name.trim()}>Salvar</button><button type="button" onClick={()=>setRenameDraft(null)}>Cancelar</button></div></form>:<button onClick={()=>{const f=featureRef.current.find(x=>String(x.id)===contextAt.id);if(f)setRenameDraft({id:contextAt.id,name:String(f.properties?.name||'Área')});}}>Renomear área</button>}
+    </div>}
+    {contextMenuView==='operations'&&<div className="map-context-secondary" role="group" aria-label="Divisão e análise">
+     <button type="button" onClick={()=>setContextMenuView('actions')}>‹ Voltar às ações</button>
+     <button title="Abrir a configuração da divisão antes de aplicar" onClick={()=>{setSelectedFeature(contextAt.id);setPanel('gleba');setContextAt(null);}}>Configurar divisão em glebas</button>
+     <button onClick={()=>{setSelectedFeature(contextAt.id);setTerrainModal('frontback');setContextAt(null);}}>Classificar frente, fundo e testadas</button>
+     <button onClick={()=>{setSelectedFeature(contextAt.id);setTerrainModal('buffer');setContextAt(null);}}>Gerar faixa paralela / buffer</button>
+    </div>}
+    {contextMenuView==='file'&&<div className="map-context-secondary" role="group" aria-label="Geometria e arquivo">
+     <button type="button" onClick={()=>setContextMenuView('actions')}>‹ Voltar às ações</button>
+     <button onClick={()=>{const id=contextAt.id;setFeatures(current=>{const next=current.map(f=>String(f.id)===id?reversePolygonRing(f):f);featureRef.current=next;return next;});setContextAt(null);notify('Sentido de caminhamento dos vértices invertido (Horário ↔ Anti-horário).');}}>Inverter sentido dos vértices</button>
+     <button onClick={exportContextPackage}>Baixar pacote ZIP</button>
+     <button className="map-context-danger" onClick={()=>{const id=contextAt.id;void requestConfirmation({title:'Remover elemento?',message:'Este elemento será removido do rascunho atual.',confirmLabel:'Remover elemento',destructive:true}).then(confirmed=>{if(!confirmed)return;setFeatures(current=>{const next=current.filter(f=>String(f.id)!==id);featureRef.current=next;return next;});setSelectedFeature(null);setEditingFeature(null);setContextAt(null);});}}>Remover polígono</button>
+    </div>}
     <button className="map-context-close" onClick={()=>setContextAt(null)}>Fechar</button>
    </div>}
   {vertexMenu&&editingFeature===vertexMenu.id&&<div ref={vertexMenuElement} className="map-feature-context map-vertex-context" role="dialog" aria-label={`Aparência do vértice ${vertexMenu.index+1}`} style={{left:vertexMenu.x,top:vertexMenu.y}} onContextMenu={e=>e.preventDefault()}>
@@ -1380,10 +1486,11 @@ export function OperationalMap(){
   {pointDialog&&<PointDialog onClose={async()=>{await changeTool('pan',true);setPointDialog(false);}} onCreate={async(name,lat,lon)=>{if(!await changeTool('pan'))return;const f=feature('Point',[[lat,lon]]);f.properties={...f.properties,name,pointOrigin:'mapa',pointClass:'P',hasMonument:false};addFeature(f);setPointDialog(false);mapRef.current?.panTo([lat,lon]);}} onPlace={async()=>{if(!await changeTool('point'))return;setPointDialog(false);notify('Clique no mapa para marcar um ponto.');}} onImport={(file,classification)=>importPoints(file,classification)} />}
   <LayerCatalog uf={layerUF} modalOpen={modal==='catalog'} onClose={()=>setModal(null)} onUse={onOfficialAdd} existing={officialLayers.map(x=>x.id)}/>
   {modal==='import'&&<ImportDialog onClose={()=>setModal(null)} onImport={importFileFromDialog}/>}
+  {printFeature&&<MapPrintBoard feature={printFeature} onClose={()=>setPrintFeature(null)}/>}
   {modal==='verify'&&(pendingExport?<ExportReadinessDialog issues={exportReviewIssues.map((issue,index)=>({id:`${issue.title}-${index}`,severity:issue.critical?'error':'warning',title:issue.title,description:issue.description,actionLabel:issue.actionLabel,action:issue.action}))} onClose={closePreflight} onContinue={continuePendingExport} continueLabel='Gerar arquivo'/>:<ValidationDialog issues={validateIssues()} onClose={()=>setModal(null)}/>)}
   {terrainModal&&<AdvancedTerrainModal tool={terrainModal} features={features} selectedFeatureId={selectedFeature} onSelectFeature={id=>setSelectedFeature(id)} onAddFeatures={items=>{setFeatures(current=>{const next=[...current,...items];featureRef.current=next;return next;});}} onUpdateFeature={(id,patch)=>{setFeatures(current=>{const next=current.map(f=>String(f.id)===id?{...f,...patch,properties:{...f.properties,...patch.properties}}:f);featureRef.current=next;return next;});}} onClose={()=>setTerrainModal(null)} notify={notify} />}
   {analysisOpen&&<SpatialAnalysis features={features} onClose={()=>setAnalysisOpen(false)} onOpenGleba={id=>{setAnalysisOpen(false);setSelectedFeature(id);setPanel('gleba');}} onClear={()=>{spatialOverlayRef.current?.remove();spatialOverlayRef.current=null;notify('Comparação visual removida.');}} onOverlay={(a,b)=>{const map=mapRef.current;if(!map)return;spatialOverlayRef.current?.remove();const group=L.layerGroup().addTo(map);spatialOverlayRef.current=group;const matches=[a,b].map(id=>features.find(f=>String(f.id)===id)).filter((f):f is MapFeature=>!!f);matches.forEach((f,i)=>L.geoJSON(f,{interactive:false,style:{color:i===0?'#2563eb':'#ed7100',weight:4,dashArray:i===0?'8 4':'4 3',fillOpacity:.10}}).addTo(group));const bounds=L.featureGroup(group.getLayers()).getBounds();if(bounds.isValid())map.fitBounds(bounds,{padding:[45,45]});setAnalysisOpen(false);notify('Perímetros A (azul) e B (laranja) sobrepostos visualmente. Os dados não foram alterados.');}} onFocus={id=>{setAnalysisOpen(false);setSelectedFeature(id);const f=features.find(item=>String(item.id)===id);if(f){const bounds=L.geoJSON(f as Feature).getBounds();if(bounds.isValid())mapRef.current?.fitBounds(bounds,{padding:[60,60],maxZoom:18});}}}/>}
-   <div className="map-right-controls"><div className="map-compass-control map-compass-safe" role="img" aria-label="Orientação do mapa: norte para cima" title="Norte para cima"><span className="map-north-readonly" aria-hidden="true">N</span></div><button type="button" aria-label="Voltar ao enquadramento inicial do município" title="Voltar ao município" onClick={home}><Home size={19}/></button><button type="button" aria-label="Minha localização" title="Minha localização" onClick={locateUser}><LocateFixed size={20}/></button><button type="button" title="Aproximar" aria-label="Aproximar" onClick={()=>mapRef.current?.zoomIn()}><Plus size={22}/></button><button type="button" title="Afastar" aria-label="Afastar" onClick={()=>mapRef.current?.zoomOut()}><Minus size={22}/></button></div>
+   <div className="map-right-controls"><div className="map-compass-control map-compass-safe" role="img" aria-label="Orientação do mapa: norte para cima" title="Norte para cima"><span className="map-north-readonly" aria-hidden="true">N</span></div><button type="button" aria-label="Voltar ao enquadramento inicial do município" title="Voltar ao município" onClick={home}><Home size={19}/></button><button type="button" aria-label="Minha localização" title="Minha localização" onClick={locateUser}><LocateFixed size={20}/></button><button type="button" title="Aproximar" aria-label="Aproximar" onClick={()=>mapMode==='3d'?globeControllerRef.current?.zoomIn():mapRef.current?.zoomIn()}><Plus size={22}/></button><button type="button" title="Afastar" aria-label="Afastar" onClick={()=>mapMode==='3d'?globeControllerRef.current?.zoomOut():mapRef.current?.zoomOut()}><Minus size={22}/></button></div>
   <div className="map-mini-map" ref={miniMapElement} aria-label="Minimapa de localização"/>
 
   {(tool==='measure'&&draft.length>0||features.some(f=>String(f.id)===selectedFeature&&f.geometry.type==='LineString'&&f.properties?.name==='Medição'))&&<div className="map-measure-readout" role="status"><Ruler size={16}/><span>{tool==='measure'? 'Medindo distância' : 'Medição concluída'}</span><strong>{(()=>{

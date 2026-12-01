@@ -5,6 +5,7 @@ import { CheckSquare, Download, FileSpreadsheet, FileText, FolderKanban, Map, Pa
 import { GlobalLoading } from '../../components/GlobalLoading';
 import { DocumentWorkflowBar } from '../../components/layout/DocumentWorkflowBar';
 import { GenerationPreviewEmptyState } from '../../components/layout/GenerationPreviewEmptyState';
+import { GENERATION_STUDIO_TOOL_EVENT, setGenerationStudioProjectSelection, setGenerationStudioSection, type GenerationStudioToolEventDetail } from '../../components/layout/generationStudioTools';
 import { ProjectSourcePicker } from '../../components/ProjectSourcePicker';
 import { useAuth } from '../auth/AuthContext';
 import { getDocumentCustomization } from '../customization/customizationApi';
@@ -29,6 +30,7 @@ import '../documents/documents.css';
 import '../../styles/generation-workspace.css';
 
 type DocKey = 'memorialDocx' | 'memorialTxt' | 'pranchaSvg' | 'pranchaHtml' | 'croquiSvg' | 'croquiHtml' | 'confrontantesHtml' | 'ods' | 'csv' | 'geojson' | 'kml' | 'dxf' | 'shp';
+const workflowToolIds = ['project', 'glebes', 'customization'] as const;
 
 const DOC_OPTIONS: { key: DocKey; label: string; summary: string; defaultChecked: boolean }[] = [
   { key: 'pranchaSvg', label: 'Prancha Técnica (SVG vetorial)', summary: 'Planta oficial na cor da gleba com grade UTM, vértices e carimbo', defaultChecked: true },
@@ -178,7 +180,7 @@ export function LotCenterPage() {
   const activeDocKeys = useMemo(() => DOC_OPTIONS.filter(d => selectedDocs[d.key]).map(d => d.key), [selectedDocs]);
   const projectReady = Boolean(projectId && full);
 
-  const goToWorkflowStep = (step: number) => {
+  const goToWorkflowStep = useCallback((step: number) => {
     const nextStep = Math.max(0, Math.min(2, step));
     if (nextStep > 0 && !projectReady) return;
     if (nextStep > 1 && !chosenPolygons.length) return;
@@ -192,7 +194,31 @@ export function LotCenterPage() {
         projectPanelRef.current?.focus({ preventScroll: true });
       }
     });
-  };
+  }, [projectReady, chosenPolygons]);
+
+  useEffect(() => {
+    const onTool = (event: Event) => {
+      const detail = (event as CustomEvent<GenerationStudioToolEventDetail>).detail;
+      if (detail.pathname !== '/central-lotes') return;
+      const step = workflowToolIds.indexOf(detail.toolId as typeof workflowToolIds[number]);
+      if (step < 0) return;
+      if ((step > 0 && !projectReady) || (step > 1 && !chosenPolygons.length)) {
+        setGenerationStudioSection('/central-lotes', workflowToolIds[currentStep]);
+        return;
+      }
+      goToWorkflowStep(step);
+      setGenerationStudioSection('/central-lotes', workflowToolIds[step]);
+    };
+    window.addEventListener(GENERATION_STUDIO_TOOL_EVENT, onTool);
+    return () => window.removeEventListener(GENERATION_STUDIO_TOOL_EVENT, onTool);
+  }, [goToWorkflowStep, projectReady, chosenPolygons.length, currentStep]);
+
+  useEffect(() => {
+    setGenerationStudioSection('/central-lotes', workflowToolIds[currentStep]);
+  }, [currentStep]);
+  useEffect(() => {
+    setGenerationStudioProjectSelection('/central-lotes', Boolean(projectId && full && !loading));
+  }, [projectId, full, loading]);
 
   const buildPolygonPackage = (poly: SurveyPolygon, index: number) => {
     if (!full) throw new Error('Projeto não carregado.');

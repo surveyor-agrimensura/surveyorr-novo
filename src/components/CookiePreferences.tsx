@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Cookie, Info, ShieldCheck, X } from 'lucide-react';
 import { useAuth } from '../features/auth/AuthContext';
 import { getPrivacyPreferences, savePrivacyPreferences, type PrivacyPreferences } from '../features/auth/privacyPreferencesApi';
@@ -76,6 +77,7 @@ function errorText(error: unknown) {
 }
 
 export function CookiePreferences() {
+  const { pathname } = useLocation();
   const { session, status } = useAuth();
   const userId = session?.user?.id || session?.user?.email || '';
   const scope = userId || 'anonymous';
@@ -110,6 +112,15 @@ export function CookiePreferences() {
     }
 
     const belongsToAccount = (value: Preferences | null) => Boolean(value && (!value.accountId || value.accountId === userId));
+    if (status === 'offline') {
+      const localForAccount = belongsToAccount(local) ? local : null;
+      setSaved(localForAccount);
+      setChoices(localForAccount ? apiPreferences(localForAccount) : defaults);
+      setSaveError(localForAccount ? 'Sua escolha continua salva neste navegador. A sessão não foi validada para sincronizar com a conta.' : '');
+      setSyncing(false);
+      setInitializedFor(userId);
+      return () => { active = false; };
+    }
     setInitializedFor('');
     setSyncing(true);
     void (async () => {
@@ -188,6 +199,10 @@ export function CookiePreferences() {
     setChoices(next);
     setOpen(false);
     if (!session) return;
+    if (status !== 'ready') {
+      setSaveError('Preferências salvas neste navegador. Valide a sessão para sincronizar com a conta.');
+      return;
+    }
     setSyncing(true);
     try {
       const confirmed = await savePrivacyPreferences(session, apiPreferences(value));
@@ -199,10 +214,10 @@ export function CookiePreferences() {
     } catch (error) {
       setSaveError(`Preferências salvas neste navegador, mas não sincronizadas com a conta: ${errorText(error)}`);
     } finally { setSyncing(false); }
-  }, [accountSyncConsent, session, userId]);
+  }, [accountSyncConsent, session, status, userId]);
 
   const retrySync = useCallback(async () => {
-    if (!session || !saved) return;
+    if (!session || !saved || status !== 'ready') return;
     setSyncing(true);
     try {
       const confirmed = await savePrivacyPreferences(session, apiPreferences(saved));
@@ -214,7 +229,7 @@ export function CookiePreferences() {
     } catch (error) {
       setSaveError(`Preferências salvas neste navegador, mas não sincronizadas com a conta: ${errorText(error)}`);
     } finally { setSyncing(false); }
-  }, [saved, session, userId]);
+  }, [saved, session, status, userId]);
 
   const toggle = (category: OptionalCategory) => (event: ChangeEvent<HTMLInputElement>) => {
     setChoices((current) => ({ ...current, [category]: event.target.checked }));
@@ -227,8 +242,8 @@ export function CookiePreferences() {
       {saveError&&<p className="privacy-save-error" role="alert">{saveError}</p>}
       <div className="privacy-consent-actions"><button type="button" className="privacy-button secondary" onClick={() => { setChoices(defaults); setAccountSyncConsent(false); setOpen(true); }}>Definir Cookies</button><button type="button" className="privacy-button primary" onClick={() => void save({ ...defaults, analytics: true, personalization: true, marketing: true }, true)}>Aceitar tudo</button></div>
     </aside>}
-    {initialized && saved && <button className="privacy-reopen" type="button" aria-label="Abrir preferências de cookies e privacidade" title="Preferências de privacidade" onClick={() => { returnFocus.current = document.activeElement as HTMLElement; setChoices(apiPreferences(saved)); setAccountSyncConsent(hasSavedPrivacyChoice()); setOpen(true); }}><Cookie size={17}/></button>}
-    {initialized && saveError && saved && <aside className="privacy-sync-toast" role="status"><span>{syncing ? 'Sincronizando preferências...' : saveError}</span>{session&&<button type="button" disabled={syncing} onClick={() => void retrySync()}>{syncing?'Aguarde':'Tentar sincronizar'}</button>}</aside>}
+    {initialized && saved && pathname === '/' && <button className="privacy-reopen" type="button" aria-label="Abrir preferências de cookies e privacidade" title="Preferências de privacidade" onClick={() => { returnFocus.current = document.activeElement as HTMLElement; setChoices(apiPreferences(saved)); setAccountSyncConsent(hasSavedPrivacyChoice()); setOpen(true); }}><Cookie size={17}/></button>}
+    {initialized && saveError && saved && <aside className="privacy-sync-toast" role="status"><span>{syncing ? 'Sincronizando preferências...' : saveError}</span>{session&&status==='ready'&&<button type="button" disabled={syncing} onClick={() => void retrySync()}>{syncing?'Aguarde':'Tentar sincronizar'}</button>}</aside>}
     {open && <div className="privacy-dialog-backdrop">
       <section className="privacy-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="privacy-dialog-title" aria-describedby="privacy-dialog-description">
         <header className="privacy-dialog-header"><div><h2 id="privacy-dialog-title">Respeitamos a sua privacidade</h2><small>{saved?.updatedAt ? `Última atualização: ${new Date(saved.updatedAt).toLocaleDateString('pt-BR')}` : 'Escolha como tecnologias opcionais podem ser usadas.'}</small></div>{hasSavedPrivacyChoice()&&<button ref={closeButton} type="button" className="privacy-close" aria-label="Fechar preferências" onClick={() => setOpen(false)}><X size={20}/></button>}</header>

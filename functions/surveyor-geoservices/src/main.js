@@ -1026,6 +1026,20 @@ export default async function main({ req, res, error }) {
       return processLayerImport(req, res);
     }
 
+    const terrainMatch = path.match(/^\/terrain\/(\d+)\/(\d+)\/(\d+)\.png$/);
+    if (terrainMatch) {
+      if (httpMethod !== 'GET') return sendJson(res, req, 405, { ok: false, error: 'Use GET para blocos de relevo.' });
+      assertProxyRateLimit(req);
+      const [, zoomText, xText, yText] = terrainMatch;
+      const z = Number(zoomText), x = Number(xText), y = Number(yText);
+      if (!Number.isInteger(z) || z < 0 || z > 15 || !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) return sendJson(res, req, 400, { ok: false, error: 'Coordenada de bloco invalida.' });
+      const upstream = await fetch(`https://elevation-tiles-prod.s3.amazonaws.com/terrarium/${z}/${x}/${y}.png`, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: 'image/png' } });
+      if (!upstream.ok) return sendJson(res, req, 502, { ok: false, error: `Fonte de relevo respondeu HTTP ${upstream.status}.` });
+      const buffer = Buffer.from(await upstream.arrayBuffer());
+      if (!buffer.length || buffer.length > 4 * 1024 * 1024) return sendJson(res, req, 502, { ok: false, error: 'Bloco de relevo vazio ou maior que o limite.' });
+      return sendBinary(res, req, 200, buffer, 'image/png', { 'Cache-Control': 'public, max-age=86400, s-maxage=604800' });
+    }
+
     if (/^\/(?:api\/(?:geoservices\/)?)?wms(?:$|-url\/|\/)/i.test(path)) return proxy(req, res, 'wms');
     if (/^\/(?:api\/(?:geoservices\/)?)?wfs(?:$|-url\/|\/)/i.test(path)) return proxy(req, res, 'wfs');
     if (/^\/(?:api\/(?:geoservices\/)?)?wmts(?:$|-url\/|\/)/i.test(path)) return proxy(req, res, 'wmts');

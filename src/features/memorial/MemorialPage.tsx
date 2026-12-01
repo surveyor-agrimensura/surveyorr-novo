@@ -2,13 +2,15 @@ import {polygonSourceColors} from '../../lib/polygonSourceColors';
 import { projectOwners } from '../projects/projectOwners';
 import {GlobalLoading} from '../../components/GlobalLoading';
 import { FileUploadField } from '../../components/FileUploadField';
+import { requestConfirmation } from '../../components/ConfirmDialogHost';
 import { ProjectSourcePicker } from '../../components/ProjectSourcePicker';
 import { GenerationPreviewEmptyState } from '../../components/layout/GenerationPreviewEmptyState';
 import { readOfflineDraft, writeOfflineDraft } from '../../lib/offlineDraftStore';
 import { readFileAsDataUrl } from '../../lib/readFileAsDataUrl';
+import {safeJsonParse} from '../../lib/safeUtils';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Check, ChevronDown, Download, Expand, FileText, MapPinned, RotateCcw, Save, Settings, Signature } from 'lucide-react';
+import { ChevronDown, Download, Expand, FileText, MapPinned, RotateCcw, Save, Settings, Signature, Users } from 'lucide-react';
 import { PortableCroquiSvg } from '../../components/PortableCroquiSvg';
 import { useAuth } from '../auth/AuthContext';
 import { projectIdFromSearch, readWorkspaceProjectContext, withProjectSearch, writeWorkspaceProjectContext } from '../../lib/workspaceProjectContext';
@@ -35,17 +37,19 @@ import {
 import { utmFromWgs84 } from '../documents/utmGrid';
 import { docxBytes, downloadBytes, makeZip } from '../generations/exportOffice';
 import { SignaturePadControl } from '../../components/SignaturePadControl';
-import { renderCroqui, croquiVertexNames, defaultCroquiSettings, layoutForCroqui, type CroquiSettings } from './croquiRenderer';
+import { renderCroqui, croquiVertexNames, defaultCroquiSettings, layoutForCroqui, type CroquiSettings, type NeighborDetails } from './croquiRenderer';
 import { readProjectDivisions } from '../croqui/projectDivisions';
 import {applySheetLayout,sheetLayoutForProject,readSheetLayout} from '../croqui/sheetPresentationSync';
 import { readSharedCroquiSettings, resolveSharedCroquiSettings, combineCroquiConfrontants, readSharedConfrontants, hasPendingCroquiDraft, writePendingCroquiDraft, clearPendingCroquiDraft, withSavedCroquiSettings, stampCroquiRevision, cloudCroquiDraft } from '../croqui/sharedCroquiSettings';
 import { readDocumentDraft, saveDocumentDraft, readProjectDocumentIdentity } from '../documents/cloudDraft';
 import { formatBrazilianDocument, maskBrazilianDocumentInput, formatBrazilianRg } from '../../lib/documentIdentity';
-import { mergeConfrontantsIntoProperties } from '../documents/confrontantRegistry';
+import { blankConfrontants, fromProject, mergeConfrontantsIntoProperties, readConfrontants, saveConfrontants, type ConfrontantEntry } from '../documents/confrontantRegistry';
 import {parsePublicMapData,publicMapUrlForProject} from '../public/publicMapData';
 import {qrCodeDataUrl} from '../../lib/qrCode';
 import './memorial.css';
 import '../../styles/generation-workspace.css';
+import {DocumentWorkflowBar} from '../../components/layout/DocumentWorkflowBar';
+import { GENERATION_STUDIO_TOOL_EVENT, setGenerationStudioProjectSelection, setGenerationStudioSection, type GenerationStudioToolEventDetail } from '../../components/layout/generationStudioTools';
 import officialCroquiTemplate from './official-croqui-template.svg?raw';
 
 type Prefs = {
@@ -78,9 +82,10 @@ const draftId = (userId: string, projectId: string, featureId = '') => `surveyor
 const defaultOptions = (value: unknown, fallback: boolean) => typeof value === 'boolean' ? value : fallback;
 const site = (raw: unknown) => /^https?:\/\//i.test(text(raw)) ? text(raw) : '';
 const isImage = (raw: unknown) => /^data:image\/(png|jpeg|webp);base64,/i.test(text(raw));
+const emptyNeighborDetails = (): NeighborDetails => ({ property: '', owner: '', cpf: '', rg: '', showProperty: true, showOwner: true, showCpf: false, showRg: false });
 
-function Field({ name, value, onChange, placeholder }: { name: string; value: string; onChange: (v: string) => void; placeholder?: string }) {
-  return <label className="mem-field"><span>{name}</span><input value={value} onChange={event => onChange(event.target.value)} placeholder={placeholder} /></label>;
+function Field({ name, value, onChange, placeholder, disabled = false }: { name: string; value: string; onChange: (v: string) => void; placeholder?: string; disabled?: boolean }) {
+  return <label className="mem-field"><span>{name}</span><input value={value} onChange={event => onChange(event.target.value)} placeholder={placeholder} disabled={disabled} /></label>;
 }
 
 function Paper({ children, className = '', tone }: { children: ReactNode; className?: string; tone: string }) {
@@ -501,7 +506,31 @@ export function MemorialPage() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [workflowStep, setWorkflowStep] = useState<1 | 2 | 3>(1);
-  const [sub, setSub] = useState<'memorial' | 'signature'>('memorial');
+  const [sub, setSub] = useState<'memorial' | 'confrontants' | 'signature'>('memorial');
+  const [confrontantTargetId, setConfrontantTargetId] = useState('');
+  const [confrontantsDraft, setConfrontantsDraft] = useState<ConfrontantEntry>(blankConfrontants);
+  const [confrontantsDirty, setConfrontantsDirty] = useState(false);
+  const [savingConfrontants, setSavingConfrontants] = useState(false);
+
+  useEffect(() => {
+    const onStudioTool = (event: Event) => {
+      const detail = (event as CustomEvent<GenerationStudioToolEventDetail>).detail;
+      if (detail.pathname !== '/memorial') return;
+      if (detail.toolId === 'project') setWorkflowStep(1);
+      if (detail.toolId === 'data') setWorkflowStep(2);
+      if (detail.toolId === 'edit') { setWorkflowStep(3); setSub('memorial'); }
+      if (detail.toolId === 'confrontants') { setWorkflowStep(3); setSub('confrontants'); }
+      if (detail.toolId === 'signature') { setWorkflowStep(3); setSub('signature'); }
+    };
+    window.addEventListener(GENERATION_STUDIO_TOOL_EVENT, onStudioTool);
+    return () => window.removeEventListener(GENERATION_STUDIO_TOOL_EVENT, onStudioTool);
+  }, []);
+
+  const activeStudioTool = workflowStep === 1 ? 'project' : workflowStep === 2 ? 'data' : sub === 'signature' ? 'signature' : sub === 'confrontants' ? 'confrontants' : 'edit';
+  useEffect(() => setGenerationStudioSection('/memorial/', activeStudioTool), [activeStudioTool]);
+  useEffect(() => {
+    setGenerationStudioProjectSelection('/memorial', Boolean(projectId && full && !loading));
+  }, [projectId, full, loading]);
   const [fitToScreen, setFitToScreen] = useState(true);
   const [fields, setFields] = useState<MemorialFields>(initialFields({ id: '' }));
   const [featureId, setFeatureId] = useState('');
@@ -619,6 +648,27 @@ export function MemorialPage() {
     return confrontants?{...p,properties:mergeConfrontantsIntoProperties(p.properties,p.vertices.length,confrontants)}:p;
    });
   }, [full,prefs.options,prefs.responsibleTechnician,projectId,session?.user?.id,session?.user?.email,croquiReload]);
+  const confrontantTarget = polygons.find(item => item.id === confrontantTargetId)
+    || polygons.find(item => item.id === featureId)
+    || polygons[0]
+    || null;
+  useEffect(() => {
+    if (confrontantsDirty && projectId && confrontantTarget) return;
+    if (!projectId || !confrontantTarget) {
+      setConfrontantsDraft(blankConfrontants());
+      setConfrontantsDirty(false);
+      return;
+    }
+    const savedEntry = readConfrontants(record(prefs.options), projectId, confrontantTarget.id);
+    const croquiEntry = readSharedConfrontants(record(prefs.options), projectId, confrontantTarget.id);
+    const entry = savedEntry || croquiEntry || fromProject(confrontantTarget.properties, confrontantTarget.vertices.length);
+    setConfrontantTargetId(confrontantTarget.id);
+    setConfrontantsDraft({
+      neighbors: Array.from({ length: confrontantTarget.vertices.length }, (_, index) => text(entry.neighbors[index])),
+      details: record(entry.details) as Record<string, NeighborDetails>
+    });
+    setConfrontantsDirty(false);
+  }, [projectId, confrontantTarget?.id, prefs.options, confrontantsDirty]);
   const croquiUserKey = text(session?.user?.id || session?.user?.email || 'local');
   const userKey = text(session?.user?.id || session?.user?.email || 'account');
   const chosen = useMemo(() => polygons.filter(item => showAll || item.id === featureId), [polygons, showAll, featureId]);
@@ -656,7 +706,21 @@ export function MemorialPage() {
     return () => { done = true; };
   }, [session]);
 
-  const selectProject = useCallback(async (id: string) => {
+  const confirmConfrontantsReplacement = useCallback(async (message: string) => {
+    if (!confrontantsDirty) return true;
+    const confirmed = await requestConfirmation({
+      title: 'Descartar alterações dos confrontantes?',
+      message,
+      confirmLabel: 'Descartar alterações',
+      destructive: true
+    });
+    if (confirmed) setConfrontantsDirty(false);
+    return confirmed;
+  }, [confrontantsDirty]);
+
+  const selectProject = useCallback(async (id: string, replacementConfirmed = false) => {
+    if (!replacementConfirmed && !await confirmConfrontantsReplacement('As alterações dos confrontantes ainda não foram salvas. Deseja descartá-las e trocar de projeto?')) return;
+    if (confrontantsDirty) setConfrontantsDirty(false);
     writeWorkspaceProjectContext(accountId, id);
     navigate(withProjectSearch(`${location.pathname}${location.search}`, id), { replace: true });
     setProjectId(id);
@@ -713,22 +777,8 @@ export function MemorialPage() {
       if(!raw){const recovered=await readOfflineDraft<Record<string,unknown>>(localKey)||(localPolygons.length===1?await readOfflineDraft<Record<string,unknown>>(draftId(userKey,id)):null);if(recovered)raw=JSON.stringify(recovered);}
       if (raw && !Object.keys(sharedDraft).length) {
         try {
-          const draft = JSON.parse(raw) as {
-            fields?: Partial<MemorialFields>;
-            featureId?: string;
-            showAll?: boolean;
-            mapOverride?: boolean | null;
-            vertexTableOverride?: boolean | null;
-            signatureOverride?: boolean | null;
-            signatureSize?: number;
-            signaturePosition?: {x:number;y:number};
-             ownerSignatureData?: string;
-             ownerSignatureFileName?: string;
-             ownerSignatureEnabled?: boolean;
-             ownerSignaturePerson?: string;
-             ownerSignatureSize?: number;
-             ownerSignaturePosition?: {x:number;y:number};
-          };
+          const draft = safeJsonParse<{ fields?: Partial<MemorialFields>; featureId?: string; showAll?: boolean; mapOverride?: boolean | null; vertexTableOverride?: boolean | null; signatureOverride?: boolean | null; signatureSize?: number; signaturePosition?: {x:number;y:number}; ownerSignatureData?: string; ownerSignatureFileName?: string; ownerSignatureEnabled?: boolean; ownerSignaturePerson?: string; ownerSignatureSize?: number; ownerSignaturePosition?: {x:number;y:number} } | null>(localKey, null);
+            if (!draft) throw new Error('Dados inválidos');
           if (draft.fields && !Object.keys(sharedDraft).length) setFields(current => ({ ...current, ...draft.fields, ...ownerIdentity }));
           if (draft.featureId && localPolygons.some(item => item.id === draft.featureId)) setFeatureId(draft.featureId);
           if (draft.showAll) setShowAll(true);
@@ -753,7 +803,7 @@ export function MemorialPage() {
     } finally {
       setLoading(false);
     }
-  }, [session, userKey, prefs, accountId, navigate, location.pathname, location.search]);
+  }, [session, userKey, prefs, accountId, navigate, location.pathname, location.search, projectId, confrontantsDirty, confirmConfrontantsReplacement]);
 
   useEffect(() => {
     if (!session) return;
@@ -768,6 +818,69 @@ export function MemorialPage() {
   const setField = (key: keyof MemorialFields, value: string) => {
     setFields(current => ({ ...current, [key]: value }));
     setSaved(false);
+  };
+
+  const updateConfrontantName = (index: number, value: string) => {
+    setConfrontantsDirty(true);
+    setConfrontantsDraft(current => {
+      const neighbors = [...current.neighbors];
+      neighbors[index] = value.slice(0, 180);
+      return { ...current, neighbors };
+    });
+  };
+
+  const updateConfrontantDetail = (index: number, key: 'property' | 'owner' | 'cpf' | 'rg', value: string) => {
+    setConfrontantsDirty(true);
+    setConfrontantsDraft(current => {
+      const detail = current.details[String(index)] || emptyNeighborDetails();
+      return { ...current, details: { ...current.details, [String(index)]: { ...detail, [key]: value.slice(0, 180) } } };
+    });
+  };
+
+  const selectConfrontantTarget = async (nextId: string) => {
+    if (nextId === confrontantTargetId) return;
+    if (confrontantsDirty && !await requestConfirmation({
+      title: 'Descartar alterações dos confrontantes?',
+      message: 'As alterações deste imóvel ainda não foram salvas. Deseja descartá-las e abrir outra gleba?',
+      confirmLabel: 'Descartar alterações',
+      destructive: true
+    })) return;
+    setConfrontantsDirty(false);
+    setConfrontantTargetId(nextId);
+  };
+
+  const persistConfrontants = async () => {
+    if (!session || !projectId || !confrontantTarget || savingConfrontants) return;
+    setSavingConfrontants(true);
+    setMessage('');
+    const snapshot: ConfrontantEntry = {
+      neighbors: Array.from({ length: confrontantTarget.vertices.length }, (_, index) => text(confrontantsDraft.neighbors[index]).trim()),
+      details: { ...confrontantsDraft.details }
+    };
+    try {
+      await saveConfrontants(session, projectId, confrontantTarget.id, snapshot);
+      setPrefs(current => {
+        const options = record(current.options);
+        const registry = record(options.confrontantRegistry);
+        const projectRegistry = record(registry[projectId]);
+        return {
+          ...current,
+          options: {
+            ...options,
+            confrontantRegistry: {
+              ...registry,
+              [projectId]: { ...projectRegistry, [confrontantTarget.id]: snapshot }
+            }
+          }
+        };
+      });
+      setConfrontantsDirty(false);
+      setMessage('Confrontantes salvos e compartilhados com o Croqui e a Prancha Técnica.');
+    } catch (error) {
+      setMessage(`A nuvem não confirmou os confrontantes: ${error instanceof Error ? error.message : 'falha de sincronização'}`);
+    } finally {
+      setSavingConfrontants(false);
+    }
   };
 
   const saveDraft = async () => {
@@ -934,12 +1047,9 @@ export function MemorialPage() {
   const currentStep = workflowStep - 1;
 
   return <main className="workspace-main memorial-main"><GlobalLoading active={loading} />
-    <header className="memorial-workflow-bar" aria-label="Ações do memorial descritivo">
-      <div className="memorial-workflow-start">
-        <Link className="memorial-back" to="/" aria-label="Voltar à tela inicial" title="Sair do memorial e voltar à tela inicial"><ArrowLeft size={19} /></Link>
-        <div className="mem-download memorial-workflow-download">
-          <button className="mem-outline" aria-label="Baixar documento" aria-haspopup="menu" aria-expanded={downloadOpen} disabled={!chosen.length} onClick={() => setDownloadOpen(value => !value)}><Download size={16} /> Baixar <ChevronDown size={14} /></button>
-          {downloadOpen && <div className="mem-download-menu" role="menu">
+    <DocumentWorkflowBar label="Memorial descritivo" steps={['Projeto','Dados do memorial','Ajustes do documento']} currentStep={currentStep}
+      startActions={<div className="doc-menu-wrap"><button type="button" className="doc-workflow-action doc-outline" aria-label="Baixar documento" aria-haspopup="menu" aria-expanded={downloadOpen} disabled={!chosen.length} onClick={() => setDownloadOpen(value => !value)}><Download size={16} /> Baixar <ChevronDown size={14} /></button>
+          {downloadOpen && <div className="doc-download-menu" role="menu">
             <button role="menuitem" onClick={() => download('pdf')}>PDF</button>
             <button role="menuitem" onClick={() => download('docx')}>Word (.docx)</button>
             <button role="menuitem" onClick={() => download('doc')}>Word (.doc)</button>
@@ -947,19 +1057,11 @@ export function MemorialPage() {
             <button role="menuitem" onClick={() => download('txt')}>TXT</button>
             {polygons.length > 1 && <button role="menuitem" onClick={() => download('zip-1a1')}>Memoriais por gleba (ZIP)</button>}
           </div>}
-        </div>
-      </div>
-      <ol className="memorial-workflow-steps" aria-label="Etapas do documento">
-        {['Projeto', 'Dados do memorial', 'Ajustes do documento'].map((step, index) => <li key={step} aria-label={step} className={index === currentStep ? 'is-current' : index < currentStep ? 'is-complete' : ''} aria-current={index === currentStep ? 'step' : undefined}>
-          <span className="memorial-step-number">{index < currentStep ? <Check size={13} /> : index + 1}</span><span>{step}</span>
-        </li>)}
-      </ol>
-      <div className="memorial-workflow-actions">
-        <button className="mem-draft" onClick={() => void saveDraft()} disabled={!projectId || savingDraft}>
-          <Save size={16} />{savingDraft ? 'Salvando…' : saved ? 'Rascunho salvo' : 'Salvar rascunho'}
-        </button>
-      </div>
-    </header>
+        </div>}
+      actions={<button type="button" className="doc-workflow-action doc-primary" onClick={() => void saveDraft()} disabled={!projectId || savingDraft}>
+        <Save size={16} />{savingDraft ? 'Salvando…' : saved ? 'Rascunho salvo' : 'Salvar rascunho'}
+      </button>}
+    />
     <div className="workspace-container memorial-container">
       <div className="mem-body">
         {message && <div className="mem-notification" role="alert">{message}<button onClick={() => setMessage('')}>Fechar</button></div>}
@@ -971,14 +1073,14 @@ export function MemorialPage() {
               {workflowStep === 1 && <>
               <div className="mem-section">
                 <strong>Projeto</strong>
-                <ProjectSourcePicker scope="memorial" projects={projects} projectId={projectId} loading={loading} onProjectChange={id => { setWorkflowStep(1); void selectProject(id); }} onImport={data => {
+                <ProjectSourcePicker scope="memorial" projects={projects} projectId={projectId} loading={loading} onBeforeReplace={() => confirmConfrontantsReplacement('A importação ou remoção do projeto pode apagar alterações dos confrontantes que ainda não foram salvas. Deseja continuar?')} onProjectChange={(id, source) => { setWorkflowStep(1); void selectProject(id, source === 'import'); }} onImport={data => {
                   const id=data.project?.id||'';const localPolygons=getPolygons(data.features);
                   writeWorkspaceProjectContext(accountId,id);
                   navigate(withProjectSearch(`${location.pathname}${location.search}`,id),{replace:true});
                   setWorkflowStep(1);
                   setProjectId(id);setFull(data);setFeatureId(localPolygons[0]?.id||'');setShowAll(localPolygons.length>1);
                   setFields(initialFields(data.project||{id}));setSaved(false);setMessage('Projeto importado e salvo neste navegador.');
-                }} onClearImport={() => { setWorkflowStep(1); void selectProject(''); }} />
+                }} onClearImport={() => { setWorkflowStep(1); void selectProject('', true); }} />
               </div>
 
               {!projectId && <div className="mem-project-empty">
@@ -1053,8 +1155,9 @@ export function MemorialPage() {
               </>}
             </div> : <div className="mem-custom">
               <div className="mem-custom-tabs">
-                <button className={sub === 'memorial' ? 'active' : ''} onClick={() => setSub('memorial')}><FileText size={14} /> Memorial</button>
-                <button className={sub === 'signature' ? 'active' : ''} onClick={() => setSub('signature')}><Signature size={14} /> Assinaturas</button>
+                <button type="button" className={sub === 'memorial' ? 'active' : ''} onClick={() => setSub('memorial')}><FileText size={14} /> Memorial</button>
+                <button type="button" className={sub === 'confrontants' ? 'active' : ''} onClick={() => setSub('confrontants')}><Users size={14} /> Confrontantes</button>
+                <button type="button" className={sub === 'signature' ? 'active' : ''} onClick={() => setSub('signature')}><Signature size={14} /> Assinaturas</button>
               </div>
 
               {sub === 'memorial' && <div className="mem-fields">
@@ -1131,6 +1234,40 @@ export function MemorialPage() {
                 </section>
               </div>}
 
+              {sub === 'confrontants' && <div className="mem-fields mem-confrontants-editor">
+                <div className="mem-model-state">
+                  <strong>Editar confrontantes</strong>
+                  <small>Os dados salvos aqui também são usados no Croqui e na Prancha Técnica.</small>
+                </div>
+                <label className="mem-field">
+                  <span>Gleba</span>
+                  <select value={confrontantTarget?.id || ''} disabled={!polygons.length || savingConfrontants} onChange={event => void selectConfrontantTarget(event.target.value)}>
+                    {polygons.map((polygon, index) => <option key={polygon.id} value={polygon.id}>{polygon.name || `Gleba ${index + 1}`}</option>)}
+                  </select>
+                </label>
+                {!confrontantTarget && <div className="mem-project-empty"><MapPinned size={18} aria-hidden="true" /> Selecione um projeto com glebas para editar os confrontantes.</div>}
+                {confrontantTarget?.vertices.map((_, index) => {
+                  const nextIndex = (index + 1) % confrontantTarget.vertices.length;
+                  const detail = confrontantsDraft.details[String(index)] || emptyNeighborDetails();
+                  return <section className="mem-confrontant-card" key={`${confrontantTarget.id}-${index}`}>
+                    <strong>Trecho {vertexName(index)} → {vertexName(nextIndex)}</strong>
+                    <Field name="Nome do confrontante" value={confrontantsDraft.neighbors[index] || ''} onChange={value => updateConfrontantName(index, value)} placeholder="Ex.: Fazenda vizinha" disabled={savingConfrontants} />
+                    <details className="mem-advanced">
+                      <summary>Dados complementares</summary>
+                      <div className="mem-fields mem-advanced-body">
+                        <Field name="Imóvel confrontante" value={text(detail.property)} onChange={value => updateConfrontantDetail(index, 'property', value)} disabled={savingConfrontants} />
+                        <Field name="Proprietário" value={text(detail.owner)} onChange={value => updateConfrontantDetail(index, 'owner', value)} disabled={savingConfrontants} />
+                        <Field name="CPF/CNPJ" value={text(detail.cpf)} onChange={value => updateConfrontantDetail(index, 'cpf', value)} disabled={savingConfrontants} />
+                        <Field name="RG" value={text(detail.rg)} onChange={value => updateConfrontantDetail(index, 'rg', value)} disabled={savingConfrontants} />
+                      </div>
+                    </details>
+                  </section>;
+                })}
+                <button type="button" className="memorial-next-button" disabled={!session || !projectId || !confrontantTarget || !confrontantsDirty || savingConfrontants} onClick={() => void persistConfrontants()}>
+                  <Save size={15} /> {savingConfrontants ? 'Salvando…' : 'Salvar confrontantes'}
+                </button>
+              </div>}
+
             </div>}
             </div>
             <div className="memorial-panel-footer">
@@ -1155,7 +1292,7 @@ export function MemorialPage() {
               </div>
             </div>
             <div className={`mem-stage-scroll${fitToScreen ? ' is-fit' : ''}${!loading && !chosen.length ? ' is-empty' : ''}`}>
-              {loading && <div className="mem-empty"><span className="loader" /> Carregando dados...</div>}
+              {loading && <div className="mem-empty" role="status" aria-live="polite" aria-label="Carregando dados"><span className="loader" aria-hidden="true" /> Carregando dados...</div>}
               {!loading && !chosen.length && <GenerationPreviewEmptyState
                 className="mem-preview-empty-state"
                 title={projectId ? 'Selecione uma gleba' : undefined}

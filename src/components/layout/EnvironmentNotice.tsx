@@ -1,6 +1,6 @@
-import { REMOTE_LOCAL_OPT_IN, SURVEYOR_ENV } from '../../lib/config';
+import { REMOTE_LOCAL_OPT_IN } from '../../lib/config';
 
-export const ENVIRONMENT_NOTICE_VISIBLE = SURVEYOR_ENV === 'staging' || REMOTE_LOCAL_OPT_IN;
+export const ENVIRONMENT_NOTICE_VISIBLE = false;
 
 export function EnvironmentNotice() {
   if (!ENVIRONMENT_NOTICE_VISIBLE) return null;

@@ -11,7 +11,7 @@ import { FileUploadField } from '../../components/FileUploadField';
 import { readFileAsDataUrl } from '../../lib/readFileAsDataUrl';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { ArrowLeft, ChevronDown, Download, Eye, EyeOff, FileImage, MousePointer2, PenLine, Printer, RotateCcw, Save, Trash2, WandSparkles, X } from 'lucide-react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { getDocumentCustomization, updateDocumentCustomization } from '../customization/customizationApi';
 import { listProjects, getProject, projectTitle, type Project, type ProjectFull } from '../projects/projectsApi';
@@ -36,6 +36,8 @@ import { SignaturePadControl } from '../../components/SignaturePadControl';
 import { ConfrontantImportDialog } from '../../components/ConfrontantImportDialog';
 import './croqui.css';
 import '../../styles/generation-workspace.css';
+import {DocumentWorkflowBar} from '../../components/layout/DocumentWorkflowBar';
+import { GENERATION_STUDIO_TOOL_EVENT, setGenerationStudioProjectSelection, setGenerationStudioSection, type GenerationStudioToolEventDetail } from '../../components/layout/generationStudioTools';
 // Editor 2D carrega apenas quando um rótulo é selecionado, sem afetar o mapa.
 const KonvaLabelEditor = lazy(() => import('./KonvaLabelEditor'));
 import {embedSvgSatellite} from '../../lib/satelliteSvg';
@@ -45,6 +47,9 @@ const icons: Record<ElementKey,string>={cotas:'Cotas',gleba:'Cotas da gleba',ver
 const clamp=(n:number,min:number,max:number)=>Math.min(max,Math.max(min,n));
 const emptyNeighbor=():NeighborDetails=>({property:'',owner:'',cpf:'',rg:'',showProperty:true,showOwner:false,showCpf:false,showRg:false});
 const imageUrl=(raw:string)=>/^data:image\/(?:png|jpeg|webp);base64,/i.test(raw);
+const croquiStudioStepByTool:Record<string,1|2|3|4>={project:1,map:2,profile:3,signature:4};
+const croquiStudioToolByStep=['project','map','profile','signature'] as const;
+const normalizeStudioPath=(path:string)=>path.replace(/\/+$/,'')||'/';
 function downloadBlob(filename:string, data:Blob) {
  const url=URL.createObjectURL(data),a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),5000);
 }
@@ -138,6 +143,25 @@ export function CroquiPage(){
  const cotaVertices=cotaArea?.vertices||[];
  const projectUf=text(full?.project?.uf||full?.project?.stateCode).toUpperCase();
  const polygon=isComposite?(polys[0]||null):(polys.find(x=>x.id===featureId)||polys[0]||null);
+ useEffect(()=>{
+  const currentPath=normalizeStudioPath(location.pathname);
+  if(currentPath!=='/mapas')return;
+  const onStudioTool=(event:Event)=>{
+   const detail=(event as CustomEvent<GenerationStudioToolEventDetail>).detail;
+   if(normalizeStudioPath(detail.pathname)!==currentPath)return;
+   const nextStep=croquiStudioStepByTool[detail.toolId];
+   if(!nextStep||(nextStep>1&&!polygon))return;
+   setWorkflowStep(nextStep);
+  };
+  window.addEventListener(GENERATION_STUDIO_TOOL_EVENT,onStudioTool);
+  return()=>window.removeEventListener(GENERATION_STUDIO_TOOL_EVENT,onStudioTool);
+ },[location.pathname,polygon]);
+ useEffect(()=>{
+  setGenerationStudioSection('/mapas',croquiStudioToolByStep[workflowStep-1]);
+ },[workflowStep]);
+ useEffect(()=>{
+  setGenerationStudioProjectSelection('/mapas',Boolean(projectId&&full&&!loading));
+ },[projectId,full,loading]);
  const croquiDraftFeatureId=isComposite?'__imovel_completo__':(polygon?.id||'');
  const projectDivisions=useMemo(()=>(isComposite||framingMode==='all')?allProjectDivisions:(polygon?allProjectDivisions.filter(d=>d.featureId===String(polygon.properties.sourceFeatureId||polygon.id)&&d.partIndex===Number(polygon.properties.partIndex||0)):[]),[allProjectDivisions,isComposite,framingMode,polygon]);
  polygonRef.current=polygon;
@@ -804,10 +828,8 @@ export function CroquiPage(){
    const projectValid=Boolean(projectId&&polygon);
    const currentWorkflowIndex=workflowStep-1;
  return <main className="workspace-main cq-page"><GlobalLoading active={loading || loadingProjects} />
- <header className="cq-workflow-bar" aria-label="Ações do croqui">
-  <div className="cq-workflow-start">
-   <Link className="cq-back" to="/" aria-label="Voltar à tela inicial" title="Voltar à tela inicial"><ArrowLeft size={19}/></Link>
-    <div className="cq-export cq-workflow-download"><button type="button" className="cq-outline" aria-label="Opções de exportação do croqui" aria-expanded={exportOpen} aria-haspopup="menu" disabled={!polygon} onClick={()=>setExportOpen(!exportOpen)}><Download size={16}/> Baixar <ChevronDown size={14}/></button>{exportOpen&&<div className="cq-menu" role="menu">
+ <DocumentWorkflowBar label="Croqui" steps={workflowSteps.map(step=>step.label)} stepIds={workflowSteps.map(step=>`cq-step-${step.key}`)} currentStep={currentWorkflowIndex}
+  startActions={<div className="doc-menu-wrap"><button type="button" className="doc-workflow-action doc-outline" aria-label="Opções de exportação do croqui" aria-expanded={exportOpen} aria-haspopup="menu" disabled={!polygon} onClick={()=>setExportOpen(!exportOpen)}><Download size={16}/> Baixar <ChevronDown size={14}/></button>{exportOpen&&<div className="doc-download-menu" role="menu">
     <button role="menuitem" onClick={()=>{exportSvg();setExportOpen(false)}}><FileImage size={15}/> SVG vetorial (atual)</button>
     <button role="menuitem" onClick={()=>{exportHtml();setExportOpen(false)}}><Download size={15}/> HTML (atual)</button>
     <button role="menuitem" onClick={()=>{exportCotasCsv();setExportOpen(false)}}><Download size={15}/> Quadro completo das cotas (CSV)</button>
@@ -818,16 +840,9 @@ export function CroquiPage(){
      <button role="menuitem" onClick={()=>{exportBatchCroquis('html');setExportOpen(false)}}><Download size={15}/> HTML — Todas ({polys.length} áreas 1 por 1)</button>
      <button role="menuitem" onClick={()=>{exportBatchCroquis('svg');setExportOpen(false)}}><FileImage size={15}/> SVG vetorial — Todas ({polys.length} áreas 1 por 1)</button>
     </>}
-   </div>}</div>
-  </div>
-  <ol className="cq-workflow-steps" aria-label="Etapas da geração do croqui">
-   {workflowSteps.map(({key,label},index)=><li key={key} id={`cq-step-${key}`} className={`cq-workflow-step${workflowStep===index+1?' is-current':''}${index<currentWorkflowIndex?' is-complete':''}`} aria-current={workflowStep===index+1?'step':undefined}>
-    <span className="cq-step-number" aria-hidden="true">{index+1}</span>
-    <span>{label}</span>
-    </li>)}
-  </ol>
-  <div className="cq-workflow-actions"><button type="button" className="cq-save-action" disabled={!polygon||saving||!dirty} onClick={()=>void save()} title="Salvar alterações do croqui na nuvem"><Save size={16}/>{saving?'Salvando…':saved?'Salvo na nuvem':'Salvar alterações'}</button></div>
- </header>
+   </div>}</div>}
+  actions={<button type="button" className="doc-workflow-action doc-primary" disabled={!polygon||saving||!dirty} onClick={()=>void save()} title="Salvar alterações do croqui na nuvem"><Save size={16}/>{saving?'Salvando…':saved?'Salvo na nuvem':'Salvar alterações'}</button>}
+ />
  <div className="workspace-container cq-container">
  {message&&<div className="cq-message" role="status">{message}<button type="button" onClick={()=>setMessage('')} aria-label="Fechar aviso"><X size={14}/></button></div>}
   <div className="cq-grid"><aside className="cq-side">
