@@ -217,19 +217,19 @@ body .workspace-shell.generation-studio-host .generation-studio-header {
   }
 
   .workspace-shell.generation-studio-host.croqui-workspace .cq-grid {
-    grid-template-columns: minmax(0, 1fr) clamp(280px, 24vw, 380px) !important;
+    grid-template-columns: clamp(280px, 24vw, 380px) minmax(0, 1fr) !important;
   }
 
   .workspace-shell.generation-studio-host.croqui-workspace .cq-grid > .cq-viewer {
-    grid-column: 1;
+    grid-column: 2;
     grid-row: 1;
   }
 
   .workspace-shell.generation-studio-host.croqui-workspace .cq-grid > .cq-side {
-    grid-column: 2;
+    grid-column: 1;
     grid-row: 1;
-    border-right: 0;
-    border-left: 1px solid #cbd5e1;
+    border-right: 1px solid #cbd5e1;
+    border-left: 0;
   }
 
   .workspace-shell.generation-studio-host .gen-columns {
