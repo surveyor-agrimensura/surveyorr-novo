@@ -42,7 +42,7 @@
     "dompurify": "^3.5.0",
     "konva": "^10.0.0",
     "leaflet": "^1.9.4",
-    "lucide-react": "^0.468.0",
+    "lucide-react": "^1.83.0",
     "maplibre-gl": "^6.19.0",
     "pmtiles": "4.5.0",
     "polygon-clipping": "^0.15.7",
